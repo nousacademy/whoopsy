@@ -1115,3 +1115,25 @@ before the transform, and `nil` rather than `0` when the trace is constant or to
 
 **The pacer still runs with no strap.** The breath cue needs no sensor; the gauge says `NO LIVE HEART
 RATE` rather than drawing a zero, which is the same rule as every other absence in this repo.
+
+## A guided session's second figure is the last night's, not a live one, and its composite is absent when either half is
+
+The cool-down session was specified with two telemetry figures: resting heart rate decay, and an
+"lnRMSSD against baseline" half of a composite it calls the Receptive Index. Only the first has a live
+producer. RMSSD is a successive-difference estimate over the **R-R series**, the live link carries one
+interval in most notifications, and `CalculateRecoveryUseCase` refuses a window below 20 differences —
+so a live RMSSD drawn during a fifteen-minute session would be a figure the estimator would itself have
+declined to compute. What the session therefore shows is the **stored nightly RMSSD** from the last
+measured night, logged with `CoolDownMath.lnRMSSD`, against the mean and spread of the recent stored
+nights — the same personal-baseline rule the recovery model uses, and the one the protocol describes.
+
+**The index refuses a missing half.** `CoolDownMath.index` returns `nil` unless the decay *and* the
+parasympathetic share both exist, and the panel draws `—` with a sentence saying which half is missing.
+An index built from the decay alone would silently become a different metric on a night with no stored
+HRV, which is worse than a dash: it would read as the same score on two different measurements.
+
+**The session writes into the entry's note rather than a column.** A cool-down's decay and index are
+statements about one session, and the entry already has a note and a start time; a schema for two
+figures per row would be a table for one screen's history that nothing reads yet. So the summary is
+appended to the note (the reader's own dump follows it) and `started_at` takes the session's opening
+instant, and `SAVE` on the sheet below is still the only writer.

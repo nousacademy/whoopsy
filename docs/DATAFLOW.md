@@ -64,7 +64,7 @@ makes "calculated once, stored, read" checkable rather than a slogan.
 | `recoveries` | `CalculateRecoveryUseCase` (via `RefreshRecoveryUseCase`) | foreground, after the night refresh, or a forced pull-down | `algorithm` (`scorer-v2`), `scored_through` (`v39`) |
 | `strains` | `CalculateStrainUseCase` (via `RefreshStrainUseCase`) | 5-minute tick, foreground, after a drain | `algorithm`, `scoredThrough`, `motionLoad` |
 | `workouts` | `SaveWorkoutUseCase`, `ActivityEditSheet`, importers | end of session / edit / import | `source`, `rpe` (local-only) |
-| `receptive_inactivities` | sheet, importer | write / import | id derived from date+type+note; `pulse_hz` (`v42`) is the owner's own metronome reading, stored in hertz and carried on the wire |
+| `receptive_inactivities` | sheet, importer | write / import | id derived from date+type+note; `pulse_hz` (`v42`) is the owner's own metronome reading, stored in hertz and carried on the wire; a guided session (`ResonancePacerView`, `CoolDownView`) writes its summary into `note` and its opening instant into `started_at` through the sheet's own `SAVE`, never a column of its own |
 
 **An imported row is never re-scored by a local writer.** Sleep checks `hasWhoopSleepNeed`, strain
 checks `isDeviceScored`, recovery checks `isLocallyComputed` — and each of those is a different fact

@@ -214,6 +214,11 @@ func testSections() -> [TestSection] {
             title: "Testing the pulse metronome's timing: a zero rate that never lights, the duty "
                 + "cycle and period each rate produces, and the phase wrapping without a jump...",
             body: { try await PulseTimingTests.run() }),
+        TestSection(
+            id: 28,
+            title: "Testing the cool-down session's heart-rate decay and its Receptive Index: depth, "
+                + "speed and the night's lnRMSSD against its baseline...",
+            body: { try await CoolDownMathTests.run() }),
     ]
 }
 

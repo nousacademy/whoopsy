@@ -76,7 +76,7 @@ on one unit, and being specific about what that proved is more useful than a fea
   a WHOOP data export, and that path is covered end to end by the test suite.
 
 What *is* solid: the domain model, the scoring maths, the persistence layer, the import pipeline, and
-a 3703-assertion test runner that pins the behaviour of all of them.
+a 3720-assertion test runner that pins the behaviour of all of them.
 
 ---
 
@@ -143,7 +143,7 @@ file and `CLAUDE.md` are the only two left at the repo root.
 | [`ALGORITHMS.md`](docs/ALGORITHMS.md) | **The maths.** RMSSD/SDNN, the Strain model, the Recovery z-score, sleep staging, sleep need — with constants and citations. |
 | [`BLE_PROTOCOL.md`](docs/BLE_PROTOCOL.md) | **Bluetooth.** GATT UUIDs for all three straps, both `0xAA` envelopes, CRC layout, handshake sequence. |
 | [`GOTCHAS.md`](docs/GOTCHAS.md) | **Every trap this repo has hit**, with the measurement that exposed it. |
-| [`TESTING.md`](docs/TESTING.md) | **The suite, section by section** — what each of the 27 sections asserts. |
+| [`TESTING.md`](docs/TESTING.md) | **The suite, section by section** — what each of the 28 sections asserts. |
 | [`CLAUDE.md`](CLAUDE.md) | **Working in this repo.** Build and test commands, and the hard-won gotchas that are not obvious from the code. Also the entry point for AI-assisted development. |
 | [`BACKEND.md`](docs/BACKEND.md) | **The optional backend.** The Worker's resources, routes, gates, deployment, and the app-side sync configuration. Not required to build or run the app. |
 
@@ -158,7 +158,7 @@ whoopsy/
 ├── ios/              the app — one SwiftPM package plus Whoopsy.xcodeproj
 │   ├── Sources/      Whoopsy/ (the four layers) and WhoopsyLiveActivityKit/
 │   ├── App/          Xcode-only sources: iOS/, Map/, LiveActivity/, Config/
-│   └── Tests/        WhoopsyTestRunner/ — the hand-rolled 3703-assertion suite,
+│   └── Tests/        WhoopsyTestRunner/ — the hand-rolled 3720-assertion suite,
 │                     mirroring Sources/Whoopsy/ file for file
 ├── backend/          optional Cloudflare Worker — see docs/BACKEND.md
 ├── shared/           one {resource}/openapi.json per route, generated
@@ -423,11 +423,11 @@ and compare its size and timestamp against the built one.
 
 ### Tests
 
-The suite is a hand-rolled assertion runner rather than XCTest — 27 sections, 3703 assertions, and no
+The suite is a hand-rolled assertion runner rather than XCTest — 28 sections, 3720 assertions, and no
 test discovery:
 
 ```bash
-make test                 # build + run all 27 sections
+make test                 # build + run all 28 sections
 make test SECTIONS=13,15  # just those two
 ```
 
@@ -436,7 +436,7 @@ deleted sources and the link fails) and hands the runner an absolute `#filePath`
 longer cares which directory you run it from. It ends with one machine-readable line:
 
 ```
-SUITE sections=1,2,...,27 assertions=3703 failed=0 exit=0
+SUITE sections=1,2,...,28 assertions=3720 failed=0 exit=0
 ```
 
 Read that line rather than the scrollback — the suite has no test discovery, so a section that

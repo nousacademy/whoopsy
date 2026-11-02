@@ -90,9 +90,13 @@ public struct ReceptiveInactivitySheet: View {
     /// Runs the delete. Drawn only in edit mode.
     private let onDelete: () -> Void
 
-    /// Live heart rate, for the one entry whose sheet is a session rather than a form. `nil` when the
-    /// caller has no strap path — the pacer still runs, and its gauge says why it is blank.
+    /// Live heart rate, for the two entries whose sheet is a session rather than a form. `nil` when the
+    /// caller has no strap path — both sessions still run, and each says why its panel is blank.
     private let heartRates: (@Sendable () -> AsyncStream<Double>)?
+
+    /// The night's HRV figures, for the cool-down's index. A closure because reading them is a database
+    /// call, and the session is presented from a closure where no synchronous read can happen.
+    private let coolDownFacts: (@Sendable () async -> CoolDownMath.Facts)?
 
     public init(
         draft: Binding<ReceptiveInactivityDraft>,
@@ -100,7 +104,8 @@ public struct ReceptiveInactivitySheet: View {
         isSaving: Bool,
         onSave: @escaping () -> Void,
         onDelete: @escaping () -> Void,
-        heartRates: (@Sendable () -> AsyncStream<Double>)? = nil
+        heartRates: (@Sendable () -> AsyncStream<Double>)? = nil,
+        coolDownFacts: (@Sendable () async -> CoolDownMath.Facts)? = nil
     ) {
         self._draft = draft
         self.day = day
@@ -108,6 +113,7 @@ public struct ReceptiveInactivitySheet: View {
         self.onSave = onSave
         self.onDelete = onDelete
         self.heartRates = heartRates
+        self.coolDownFacts = coolDownFacts
 
         // Seeded from the row the sheet was opened on, and **only on the first render of this
         // identity** — which is the whole of what makes it correct here. See this type's comment.
@@ -118,10 +124,14 @@ public struct ReceptiveInactivitySheet: View {
     /// plain button — the whole row is the target, not a chevron inside it.
     @State private var isChoosingName = false
 
-    /// Whether the resonance pacer is up. A `fullScreenCover` rather than a `.sheet`, because a
-    /// breathing session is something the reader is *in* — the sheet beneath it is the form that will
-    /// store it, and the pacer draws over it rather than stacking another card.
-    @State private var isPacing = false
+    /// The guided session on screen, if any. A `fullScreenCover` rather than a `.sheet`, because a
+    /// session is something the reader is *in* — the sheet beneath it is the form that will store it,
+    /// and the session draws over it rather than stacking another card.
+    ///
+    /// **One `item:` binding rather than two flags.** The two sessions are mutually exclusive by
+    /// construction, and two boolean `fullScreenCover`s on one view would be two presenters that can
+    /// disagree about which is up.
+    @State private var presentedSession: SessionKind?
 
     /// The birthday idiom's middle state: a picker's opening position, held here and **written into no
     /// draft until it is moved**. `nil` means the row is in state 1 or 3.
@@ -174,6 +184,8 @@ public struct ReceptiveInactivitySheet: View {
                     noteSection
                     if isResonancePacer {
                         pacerSection
+                    } else if isCoolDown {
+                        coolDownSection
                     } else {
                         pulseSection
                     }
@@ -214,6 +226,52 @@ public struct ReceptiveInactivitySheet: View {
             .safeAreaInset(edge: .bottom) { saveButton }
         }
         .preferredColorScheme(.dark)
+        // Both sessions return a result to this sheet and write nothing themselves: `SAVE` below is the
+        // one writer, so a session the reader abandons is discarded with the draft. The note is
+        // composed here because this is where the field's text lives — the session's summary follows
+        // whatever the reader already typed rather than replacing it.
+        .sessionPresentation(item: $presentedSession) { kind in
+            switch kind {
+            case .pacer:
+                ResonancePacerView(
+                    heartRates: heartRates,
+                    onFinish: { result in
+                        applySession(note: result.summary, startedAt: result.startedAt)
+                        presentedSession = nil
+                    },
+                    onCancel: { presentedSession = nil })
+            case .coolDown:
+                CoolDownView(
+                    heartRates: heartRates,
+                    facts: coolDownFacts,
+                    onFinish: { result in
+                        var parts = [result.summary]
+                        if !result.dump.isEmpty { parts.append(result.dump) }
+                        applySession(
+                            note: parts.joined(separator: "\n\n"),
+                            startedAt: result.startedAt)
+                        presentedSession = nil
+                    },
+                    onCancel: { presentedSession = nil })
+            }
+        }
+    }
+
+    /// Writes a finished session into the draft: the note after whatever was typed, and the start time.
+    ///
+    /// **It appends rather than replaces**, because the note is where the reader's own account lives and
+    /// a session that overwrote it would delete the words the protocol asks them to dump. And it sets
+    /// `startedAt` to the session's own opening instant, which is the honest time for a practice that
+    /// took the last fifteen minutes.
+    private func applySession(note: String, startedAt: Date) {
+        let existing = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let composed = existing.isEmpty ? note : existing + "\n\n" + note
+        noteText = composed
+        draft.setNote(composed)
+        draft.setStart(startedAt)
+        // The middle state's picker position is superseded by a committed value, and leaving it set
+        // would put the row back into its draft state on the next render.
+        startedDraft = nil
     }
 
     // MARK: - Chrome
@@ -371,7 +429,7 @@ public struct ReceptiveInactivitySheet: View {
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button { isPacing = true } label: {
+            Button { presentedSession = .pacer } label: {
                 Text("START SESSION")
                     .font(.system(size: 13, weight: .bold))
                     .tracking(1.1)
@@ -386,6 +444,57 @@ public struct ReceptiveInactivitySheet: View {
 
     private var isResonancePacer: Bool {
         ActivityName.matches(draft.name, ReceptiveInactivityCatalog.resonancePacerName)
+    }
+
+    /// The second entry whose sheet carries a session instead of a gauge.
+    ///
+    /// **Its result is the only place this name's figures are stored**, exactly as the pacer's are: the
+    /// entry's note carries the session's summary and the reader's own dump, and `started_at` carries
+    /// when it began. There is no new column, because the protocol's two figures are a decay and an
+    /// index — both statements about one session, read off one entry.
+    private var coolDownSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel("Session")
+
+            Divider()
+                .overlay(Theme.cardBorder)
+
+            Text(CoolDownView.headline)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Ten to twenty minutes: a foot-to-face body scan, then rest. The session reads your "
+                + "heart rate's fall and pairs it with last night's lnRMSSD, and writes the summary and "
+                + "your dump into this entry's note.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button { presentedSession = .coolDown } label: {
+                Text("START SESSION")
+                    .font(.system(size: 13, weight: .bold))
+                    .tracking(1.1)
+                    .foregroundStyle(Theme.backgroundDark)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.textPrimary))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var isCoolDown: Bool {
+        ActivityName.matches(draft.name, ReceptiveInactivityCatalog.coolDownName)
+    }
+
+    /// The two sessions this sheet can run. Its raw value is the identity the `item:` cover uses, and
+    /// there are two cases because there are two names — a session without a name to open it would be a
+    /// screen nothing can reach.
+    private enum SessionKind: String, Identifiable {
+        case pacer
+        case coolDown
+        var id: String { rawValue }
     }
 
     // MARK: - The pulse section
@@ -622,6 +731,28 @@ extension View {
         textInputAutocapitalization(.sentences)
         #else
         self
+        #endif
+    }
+}
+
+
+private extension View {
+
+    /// The two sessions' presentation, by the platform's own full-screen idiom.
+    ///
+    /// **`fullScreenCover` does not exist on macOS**, and this sheet is compiled into the host build too
+    /// — the same constraint that keeps `.toolbar(_:for: .tabBar)` out of `HomeDashboardView` and that
+    /// gives `MapFullScreenView.mapExpansion` its `sheet` fallback. On the Mac a session is a
+    /// window-sized sheet; on the phone it is the screen, which is what the reader is meant to be
+    /// looking at with their eyes closed.
+    @ViewBuilder
+    func sessionPresentation<Item: Identifiable, Content: View>(
+        item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(item: item, content: content)
+        #else
+        sheet(item: item, content: content)
         #endif
     }
 }

@@ -64,10 +64,15 @@ public enum ReceptiveInactivityCatalog {
     /// would otherwise each spell it — the same rule the catalogue's own names follow.
     public static let resonancePacerName = "Resonant Coherence Pacer"
 
+    /// The other name whose sheet is a session rather than a form: choosing it opens `CoolDownView`,
+    /// and the session's figures and the reader's own dump are written into the entry's note.
+    public static let coolDownName = "Cool-Down & Baseline Entry"
+
     public static let names: [String] = [
         "Body scan",
         "Breathwork",
         "Cannabis",
+        "Cool-Down & Baseline Entry",
         "Crown opening",
         "Dream",
         "Float",

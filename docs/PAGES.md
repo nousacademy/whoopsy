@@ -222,6 +222,22 @@ no live rate still runs the session and says why the gauge is blank. When the co
 minutes, breaths a minute, peak coherence — is written into the entry's note and its start time, and
 `SAVE` stores the row: the pacer never writes anything itself.
 
+**A second name opens a session, and its two figures come from two different places.**
+`Cool-Down & Baseline Entry` — headline *"AOL Depressurization (Cool-Down)"* — draws `CoolDownView` in
+the same `SESSION` row: ten, fifteen or twenty minutes, a checklist for the room, and a free field for
+the mind-clearing dump the protocol asks for. The session is two minutes of a foot-to-face body scan —
+eight muscle groups, five seconds of tension and ten of release each, with one cue per stage — and then
+rest with no instruction, because a protocol's "undirected period" is exactly a period with none. **Its
+decay is live and its HRV is last night's.** The panel reads the session's own heart-rate trace for the
+opening rate, the settled low, the drop and when the low arrived; the second half of its Receptive Index
+is the stored RMSSD from the last measured night, logged and compared against the nights behind it, and
+the caption says so rather than implying a live estimate — the same limit `ResonanceCoherenceMath`
+records. **The index is `—` when either half is missing**, with the reason spelled out underneath, and
+the figures are separated in the panel so a reader can see which half they have. A phone with no live
+rate still runs the whole session. When the cover closes, the summary and the dump are appended to the
+entry's note — never replacing prose the reader already typed — and `started_at` becomes the session's
+own opening instant.
+
 **The click is part of the measurement rather than decoration.** Past about three pulses a second the
 square is a shimmer and the eye cannot resolve the beat, so `PulseSounder` plays a short synthesised
 click at the same rate — generated as a 60 ms sine at 440 Hz with a soft attack and a slow decay — a pulse under the

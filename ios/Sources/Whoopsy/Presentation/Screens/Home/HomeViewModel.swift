@@ -114,6 +114,34 @@ import SwiftUI
         }
     }
 
+    /// The night half of the cool-down session's index: the most recent stored RMSSD, logged, and the
+    /// mean and spread of the recent nights that carry one.
+    ///
+    /// **It reads the stored nights and computes nothing new.** The RMSSD the recovery model scored the
+    /// night with is the figure the protocol asks for, and re-deriving an HRV here would mint a second
+    /// definition of a quantity `docs/ALGORITHMS.md` and `WhoopsyExportParser` already agree on. The log
+    /// is `CoolDownMath`'s, so the share the session draws is the same arithmetic §28 pins.
+    ///
+    /// **Windowed back from today, not from the day on screen**, which is the one deliberate departure
+    /// from `getRecoveryHistory(days:endingOn:)` here: a session is run now, and its baseline is the
+    /// nights behind the session rather than behind a day Home happens to be showing.
+    public func coolDownFacts() async -> CoolDownMath.Facts {
+        guard let rows = try? await recoveryRepository.getRecoveryHistory(
+            days: CoolDownMath.baselineNights) else { return .none }
+        let values = rows
+            .sorted { $0.date < $1.date }
+            .compactMap { row -> Double? in
+                guard row.hrvMetric == .rmssd else { return nil }
+                return CoolDownMath.lnRMSSD(milliseconds: row.hrvValueMs)
+            }
+        let baseline = CoolDownMath.baseline(values)
+        return CoolDownMath.Facts(
+            latestLnRMSSD: values.last,
+            baselineMean: baseline?.mean,
+            baselineStdDev: baseline?.stdDev,
+            nightsCounted: values.count)
+    }
+
     @discardableResult
     public func saveActivity(_ activity: WorkoutSession, on day: Date) async -> Bool {
         do {

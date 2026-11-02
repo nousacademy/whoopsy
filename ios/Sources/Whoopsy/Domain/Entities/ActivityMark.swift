@@ -240,6 +240,7 @@ public enum ActivityMarkCatalog {
         // is a spiral seen from above — a turning column — and it has existed since SF Symbols 1, so
         // unlike the `figure.*` names above it carries no availability risk on the 17.0 floor.
         "crown opening": .single("hurricane"),
+        "cool-down & baseline entry": .single("moon.zzz"),
         "sound bath": .single("waveform"),
         "float": .single("water.waves"),
         // `heat.waves` is iOS 17.0 — the deployment target exactly. A `sauna` symbol does not exist, and

@@ -3036,3 +3036,55 @@ Three specific gaps:
 - **The baselines on the bundled fasts are real but thin.** 24–30 prior days is above the floor, so
   the page draws rather than withholds on every fast that has history at all — which means the
   withhold branch is fixture-only here too.
+
+## 10. The cool-down session's Receptive Index
+
+The `Cool-Down & Baseline Entry` receptive inactivity runs a session and scores it with one composite of
+three shares, 0–100. **The composite is this app's calibration, not a published formula** — the protocol
+describes what to observe and gives no arithmetic for combining it, which is the same distinction
+`docs/PATENTS.md` records for every other model here. Implemented in `Core/Math/CoolDownMath.swift`.
+
+```
+index = 100 · (0.4 · depth + 0.3 · speed + 0.3 · parasympathetic)
+```
+
+### The live half: a heart-rate decay
+
+The session's own trace, in beats per minute, about one value a second:
+
+- **opening rate** — the mean of the **first minute**. A single high first reading would make every drop
+  look larger, so the start is a window rather than a sample.
+- **settled low** — the mean of the **last minute**, not the single lowest reading: one beat of sensor
+  noise at the end would otherwise set a low nothing else agrees with, and the index would reward an
+  artefact.
+- **drop** — the difference, floored at zero. **depth** is `drop / 15`, saturated at 1. Fifteen beats is
+  a large but ordinary parasympathetic response; making it the ceiling is what keeps a long session from
+  outscoring a short one merely by lasting.
+- **settled instant** — the first second at which the trace is within **2 bpm** of the settled low *and
+  stays there*, found by walking the trace backwards so a dip that recovers does not count as arriving.
+  **speed** is 1 when that instant is in the first two-fifths of the session, falling linearly to 0 at
+  the end.
+- A trace shorter than **300 s** yields no decay, because a start, a low and a hold is what the rule
+  needs and five minutes is the shortest that supplies all three. A trace that never falls is not an
+  error: the drop is zero and the depth share is zero.
+
+### The second half: last night's lnRMSSD against its baseline
+
+RMSSD is bounded below by zero and right-skewed, so a day-to-day comparison uses its natural log, which
+is roughly normal and not dragged by one high night. `lnRMSSD(milliseconds)` answers the log, and `nil`
+for an absent or non-positive reading — no substitute.
+
+The baseline is the mean and spread of the stored nightly values over the most recent stored nights
+(`CoolDownMath.baselineNights = 14`), with the recovery model's own floor: **fewer than three nights is
+no baseline**, because two nights have a mean and calling it a baseline is the judgement rather than the
+arithmetic. The spread is floored at **2% of the mean**, for `BaselineStatisticsMath`'s reason — a window
+whose nights agree would otherwise make every later night an enormous z.
+
+The share maps a z score of −2…+2 onto 0…1 and clamps there. **The night's HRV is not measured by the
+session**: it is read from the stored `recoveries` row, because the live link cannot support an RMSSD
+estimate (see `docs/GOTCHAS.md`, *"A live LF/HF split has no producer"*).
+
+### The absence rule
+
+`index` returns `nil` unless both halves exist, and the session draws `—` with the sentence saying which
+half is missing. An index built from the decay alone would be a different metric wearing the same name.
