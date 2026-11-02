@@ -210,6 +210,18 @@ is shown is the number the range covers.
 
 **The sheet carries a metronome, and it is how a felt rhythm becomes a number.** Between `NOTE` and `TIME` sits `PULSE`: a white square that flashes yellow — **with a click on every pulse** — and a gauge under it from **0 to 500 pulses a minute** — raise it and the flashes quicken, at zero there are none. The owner matches the square to the pulse they feel and the rate is stored on the entry as `pulse_rate` (`v41`), so a third-eye entry reads its frequency on its Home row — **`1.1Hz`**, and the hertz alone, because the row is where the number is read back rather than set. **The readout prints the hertz equivalent beside it** — `42 / min` then `0.7 Hz` — because pulses a minute is what a felt rhythm is matched in and hertz is what the same number is called everywhere else; `PulseTiming.hertz(ratePerMinute:)` is the one conversion. The flashing is `PulseTiming`'s pure rule — `dutyCycle` 0.4, a period of `60 / rate`, never lit at zero — driven by a `TimelineView` paused at zero, because a rule that lives only in a `body` is a rule the runner cannot check. **The number is the owner's own report**: nothing derives from it, no band is drawn, and the column is local-only.
 
+**One name opens a session instead of a gauge, and it is the only such entry.** Choosing
+`Resonant Coherence Pacer` — headline *"The Gateway / Monroe Protocol: Resonance Breathing"* — replaces
+the `PULSE` row with `SESSION`: `ResonancePacerView` is a full-screen cover (not a sheet, because the
+reader is *in* it) that paces six breaths a minute for ten or fifteen minutes, 5-5 or 4-6, with a hum on
+each out-breath, and shows one live figure. **That figure is heart-rate coherence, not LF/HF and not
+RMSSD**: those are spectra of the R-R series and this app's live link carries one interval most of the
+time, so `ResonanceCoherenceMath` measures the share of the heart rate's power in `0.08…0.12 Hz` against
+its `0.04…0.40` band, with a two-minute floor and a `COHERENCE REACHED` state above `0.55`. A phone with
+no live rate still runs the session and says why the gauge is blank. When the cover closes the result —
+minutes, breaths a minute, peak coherence — is written into the entry's note and its start time, and
+`SAVE` stores the row: the pacer never writes anything itself.
+
 **The click is part of the measurement rather than decoration.** Past about three pulses a second the
 square is a shimmer and the eye cannot resolve the beat, so `PulseSounder` plays a short synthesised
 click at the same rate — generated as a 60 ms sine at 440 Hz with a soft attack and a slow decay — a pulse under the

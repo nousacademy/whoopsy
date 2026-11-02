@@ -96,6 +96,24 @@ import SwiftUI
     /// **A failed write leaves the list untouched and puts the failure on `errorMessage`**, which is
     /// this screen's banner, so the sheet stays up with the entry still in it — `saveReceptiveInactivity`
     /// records the same contract for the sheet one row away in the menu.
+    /// Live heart rate, one value per sample that carries one — the resonance pacer's only input.
+    ///
+    /// **Heart rate and not R-R**, because that is the stream that is dense at rest; the pacer's
+    /// coherence figure is computed from it, and `ResonanceCoherenceMath` carries the reasoning for
+    /// why a live LF/HF split is not available on this link.
+    public func heartRateUpdates() -> AsyncStream<Double> {
+        let source = streamUseCase.execute()
+        return AsyncStream { continuation in
+            let task = Task {
+                for await sample in source where sample.heartRate > 0 {
+                    continuation.yield(Double(sample.heartRate))
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     @discardableResult
     public func saveActivity(_ activity: WorkoutSession, on day: Date) async -> Bool {
         do {

@@ -1097,3 +1097,21 @@ second is the photosensitive band, so past 180/min the square stops flashing and
 its edge instead — at 500/min that is eight turns a second, which reads as speed with no flash in it.
 And the band slides its **trim window** along the outline rather than rotating the shape: a rectangle
 turned about its centre sweeps its corners outside its own box.
+
+## A live LF/HF split has no producer on this link, so the pacer's number is coherence instead
+
+The resonance pacer was specified with live RMSSD and LF/HF power. Both are spectra of the **R-R
+series**, and this app's live path does not deliver one: the strap sends at most four intervals per
+notification and usually one — on a measured night **22,264 of 22,572 notifications carried exactly
+one interval** — so a live spectral split would be built from a handful of pairs, and a live RMSSD from
+fewer successive differences than the estimator's own floor accepts.
+
+What *is* dense is heart rate, at about one value a second, and the oscillation the protocol chases is
+visible in it as respiratory sinus arrhythmia. `ResonanceCoherenceMath` therefore measures the share of
+the heart-rate trace's power in `0.08…0.12 Hz` against its `0.04…0.40 Hz` band — a scale-free ratio, so
+it means the same thing across people and postures — with a two-minute window floor, a mean removed
+before the transform, and `nil` rather than `0` when the trace is constant or too short. The nightly
+`recoveries` row remains the place to read RMSSD, and the app computes no LF/HF anywhere.
+
+**The pacer still runs with no strap.** The breath cue needs no sensor; the gauge says `NO LIVE HEART
+RATE` rather than drawing a zero, which is the same rule as every other absence in this repo.

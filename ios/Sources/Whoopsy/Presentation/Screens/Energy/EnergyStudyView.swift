@@ -18,6 +18,7 @@ public struct EnergyStudyView: View {
 
 
 
+
     public var body: some View {
         NavigationStack {
             ScrollView {

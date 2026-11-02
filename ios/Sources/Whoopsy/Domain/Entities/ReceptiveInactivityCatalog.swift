@@ -57,6 +57,13 @@ public enum ReceptiveInactivityCatalog {
     /// list stays written out rather than computed with `.sorted()` at definition, so the vocabulary is
     /// readable as one and a new name is added where it belongs; §17 asserts the array is in fact
     /// sorted, which is what fails if one is appended out of place.
+    /// The one name whose sheet is a session rather than a form: choosing it opens
+    /// `ResonancePacerView`, and what that session measures is written into the entry's note.
+    ///
+    /// A constant rather than a literal in the sheet or the picker, because two views and one importer
+    /// would otherwise each spell it — the same rule the catalogue's own names follow.
+    public static let resonancePacerName = "Resonant Coherence Pacer"
+
     public static let names: [String] = [
         "Body scan",
         "Breathwork",
@@ -69,6 +76,7 @@ public enum ReceptiveInactivityCatalog {
         "Non-sleep, deep rest",
         "Prayer",
         "QiGong",
+        "Resonant Coherence Pacer",
         "Sauna",
         "Sound bath",
         "Stillness",

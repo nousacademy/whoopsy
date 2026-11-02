@@ -526,7 +526,8 @@ public struct HomeDashboardView: View {
                 day: selectedDate,
                 isSaving: isSavingReceptive,
                 onSave: { Task { await saveReceptiveInactivity() } },
-                onDelete: { Task { await deleteReceptiveInactivity() } })
+                onDelete: { Task { await deleteReceptiveInactivity() } },
+                heartRates: { viewModel.heartRateUpdates() })
         }
         // The hand-added session's sheet, opened from the `+` menu's `ADD ACTIVITY` row. **`item:` and
         // the same read-back binding** as the receptive sheet above, for its stated reason: the draft

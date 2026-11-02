@@ -205,6 +205,11 @@ func testSections() -> [TestSection] {
                 + "backfill, the formula catalogue every row now records, and the session-RPE rating...",
             body: StrainTests.run),
         TestSection(
+            id: 27,
+            title: "Testing the resonance pacer's coherence figure: a share of the spectrum at the "
+                + "breathing rate, with the frequency and the window floor both pinned...",
+            body: { try await ResonanceCoherenceMathTests.run() }),
+        TestSection(
             id: 26,
             title: "Testing the pulse metronome's timing: a zero rate that never lights, the duty "
                 + "cycle and period each rate produces, and the phase wrapping without a jump...",

@@ -90,18 +90,24 @@ public struct ReceptiveInactivitySheet: View {
     /// Runs the delete. Drawn only in edit mode.
     private let onDelete: () -> Void
 
+    /// Live heart rate, for the one entry whose sheet is a session rather than a form. `nil` when the
+    /// caller has no strap path — the pacer still runs, and its gauge says why it is blank.
+    private let heartRates: (@Sendable () -> AsyncStream<Double>)?
+
     public init(
         draft: Binding<ReceptiveInactivityDraft>,
         day: Date,
         isSaving: Bool,
         onSave: @escaping () -> Void,
-        onDelete: @escaping () -> Void
+        onDelete: @escaping () -> Void,
+        heartRates: (@Sendable () -> AsyncStream<Double>)? = nil
     ) {
         self._draft = draft
         self.day = day
         self.isSaving = isSaving
         self.onSave = onSave
         self.onDelete = onDelete
+        self.heartRates = heartRates
 
         // Seeded from the row the sheet was opened on, and **only on the first render of this
         // identity** — which is the whole of what makes it correct here. See this type's comment.
@@ -111,6 +117,11 @@ public struct ReceptiveInactivitySheet: View {
     /// Drives the push into the picker. `@State` rather than a `NavigationLink` because the row is a
     /// plain button — the whole row is the target, not a chevron inside it.
     @State private var isChoosingName = false
+
+    /// Whether the resonance pacer is up. A `fullScreenCover` rather than a `.sheet`, because a
+    /// breathing session is something the reader is *in* — the sheet beneath it is the form that will
+    /// store it, and the pacer draws over it rather than stacking another card.
+    @State private var isPacing = false
 
     /// The birthday idiom's middle state: a picker's opening position, held here and **written into no
     /// draft until it is moved**. `nil` means the row is in state 1 or 3.
@@ -161,7 +172,11 @@ public struct ReceptiveInactivitySheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     nameRow
                     noteSection
-                    pulseSection
+                    if isResonancePacer {
+                        pacerSection
+                    } else {
+                        pulseSection
+                    }
                     timeSection
 
                     // Edit mode alone. An add draft has no row behind it, so a `DELETE` there would be a
@@ -330,6 +345,47 @@ public struct ReceptiveInactivitySheet: View {
                 noteText = newValue
                 draft.setNote(newValue)
             })
+    }
+
+    /// The one entry whose sheet carries a session instead of a gauge.
+    ///
+    /// **The headline is the protocol's, and the figure the session produces is the pacer's own** —
+    /// the entry still stores `pulse_hz` from the gauge for every other name, and this name has no
+    /// gauge at all, because a breathing session's result is a coherence share rather than a rate.
+    private var pacerSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SectionLabel("Session")
+
+            Divider()
+                .overlay(Theme.cardBorder)
+
+            Text(ResonancePacerView.headline)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Text("Ten or fifteen minutes at six breaths a minute — 5-5, or 4-6 for a longer exhale — with "
+                + "a hum on each out-breath. The session writes its length, rate and coherence into this "
+                + "entry's note.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button { isPacing = true } label: {
+                Text("START SESSION")
+                    .font(.system(size: 13, weight: .bold))
+                    .tracking(1.1)
+                    .foregroundStyle(Theme.backgroundDark)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 44)
+                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.textPrimary))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var isResonancePacer: Bool {
+        ActivityName.matches(draft.name, ReceptiveInactivityCatalog.resonancePacerName)
     }
 
     // MARK: - The pulse section

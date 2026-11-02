@@ -233,6 +233,9 @@ public enum ActivityMarkCatalog {
         // existed since iOS 13 — unlike the `figure.*` names above, nothing about it is a body in
         // motion, which is what makes it safe on this deployment target.
         "third eye": .single("eye.fill"),
+        // Breathing is the activity, and `lungs.fill` is the body's own organ for it — available since
+        // iOS 14, so it carries none of the `figure.*` availability risk recorded above.
+        "resonant coherence pacer": .single("lungs.fill"),
         // **The nearest thing SF Symbols has to a vortex**, and the owner asked for one: `hurricane`
         // is a spiral seen from above — a turning column — and it has existed since SF Symbols 1, so
         // unlike the `figure.*` names above it carries no availability risk on the 17.0 floor.
