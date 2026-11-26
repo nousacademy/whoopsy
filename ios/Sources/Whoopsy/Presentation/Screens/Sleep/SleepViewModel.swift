@@ -291,9 +291,10 @@ import SwiftUI
     /// now, and the page then re-reads the row it wrote — the same shape as
     /// `RecoveryViewModel.recalculate()`, and the same reason it exists on both pages.
     ///
-    /// A past day still reloads; only today is re-classified, because the analyzer's window is the
-    /// night that ended this morning and running it over a night from last week would answer with the
-    /// wrong night rather than with that day's.
+    /// A past day still reloads; only a day already holding a row is re-classified for today, because
+    /// the pull is the reader saying *this night*, and a stored past night is a reading the drain has
+    /// already had its chance to fill. An **absent** past day is classified by ``load(for:)`` itself —
+    /// there is nothing there to overwrite, and the drain is capped at three days.
     public func recalculate() async {
         guard let day = loadedDay else { return }
         await load(for: day, force: true)
@@ -381,7 +382,20 @@ import SwiftUI
             // the old code then deleted the row, taking Home's ring and the page's whole timeline
             // with it until the next night. The deletion survives only for the one case that earns
             // it: a stored row whose algorithm no longer exists here.
-            if Calendar.current.isDateInToday(date), await shouldReclassify(stored, on: date, force: force) {
+            //
+            // **An absent day is classified on open, whatever day it is.** `RefreshNightsUseCase`
+            // deliberately classifies only the newest three days of a drain, and its own doc says
+            // older nights are "the sleep page's job, which classifies on open" — but the page used
+            // to refuse every day but today, so a night older than that cap stayed a dash forever.
+            // The analyzer takes the day as an argument and reads that day's 9 PM → 10 AM window, so
+            // a past night is exactly as classifiable as this morning's; there is no stored row to
+            // overwrite here, which is what makes it safe to run on the read path.
+            let absent = stored == nil
+            var reclassify = absent
+            if !reclassify, Calendar.current.isDateInToday(date) {
+                reclassify = await shouldReclassify(stored, on: date, force: force)
+            }
+            if reclassify {
                 reclassified = true
                 let provisional = stored
                 let analysisStarted = Date()

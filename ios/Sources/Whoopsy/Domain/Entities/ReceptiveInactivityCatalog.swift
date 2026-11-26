@@ -64,24 +64,43 @@ public enum ReceptiveInactivityCatalog {
     /// would otherwise each spell it — the same rule the catalogue's own names follow.
     public static let resonancePacerName = "Resonant Coherence Pacer"
 
+    /// The third started session: a text-only SRV probe, generated on the phone.
+    public static let srvName = "Text-Only SRV Training"
+
+    /// The names that are **started** rather than entered, and are therefore not in ``names``.
+    ///
+    /// **They left the picker on the user's instruction**: both are guided sessions with their own
+    /// screen, and a session is something a user starts *now* rather than a name filed on a day. They
+    /// are reached from the `+` menu's `START RECEPTIVE INACTIVITY` row, which opens a picker over this
+    /// list — see `ReceptiveSessionPickerView` — and the entry is written when the session ends.
+    ///
+    /// They stay catalogue members rather than string literals because the entry, its mark and the
+    /// picker row all have to agree on one spelling.
+    public static let sessionNames: [String] = [resonancePacerName, coolDownName, srvName]
+
     /// The other name whose sheet is a session rather than a form: choosing it opens `CoolDownView`,
     /// and the session's figures and the reader's own dump are written into the entry's note.
     public static let coolDownName = "Cool-Down & Baseline Entry"
+
+    /// A name whose sheet is a form of its own: a note and an optional time, and nothing else. Hearing
+    /// is not matched with a gauge, tagged by a point on the column, or run as a session — the entry is
+    /// what was heard and when it happened, which is exactly what `note` and `started_at` already hold.
+    public static let clairaudienceName = "Clairaudience"
 
     public static let names: [String] = [
         "Body scan",
         "Breathwork",
         "Cannabis",
-        "Cool-Down & Baseline Entry",
+        "Clairaudience",
         "Crown opening",
         "Dream",
         "Float",
+        "Grounding",
         "Lucid dream",
         "Meditation",
         "Non-sleep, deep rest",
         "Prayer",
         "QiGong",
-        "Resonant Coherence Pacer",
         "Sauna",
         "Sound bath",
         "Stillness",

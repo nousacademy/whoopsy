@@ -63,10 +63,11 @@ enum HomeDeviceSettingsTests {
             "All six state words are distinct. A copy-paste that left two cases saying `STRAP CONNECTED` "
                 + "satisfies every non-empty check above and puts one state's words on another's screen.")
         assertTest(
-            DeviceSettingsView.hero(for: .disconnected).sentence.contains("Pair a Device"),
-            "The disconnected header names the button below it — `Tap 'Pair a Device' below to continue.` "
-                + "It is the reference's own copy, and it is the only instruction a reader in that state "
-                + "can act on.")
+            DeviceSettingsView.hero(for: .disconnected).sentence.contains("Scan"),
+            "The disconnected header names the control that restarts discovery — `Tap 'Scan' on the "
+                + "STATUS tab to look for straps.` It is the only instruction a reader in that state can "
+                + "act on, and the control it names is now the discovery list's rather than the removed "
+                + "`PAIR A DEVICE` card.")
 
         // ---- The header says the relation, the caption says the state, and neither says both ----
         //
@@ -436,5 +437,53 @@ enum HomeDeviceSettingsTests {
                 && !WhoopDevice(id: "strap", isCharging: true).updating(isCharging: false).isCharging,
             "The device's charging flag moves both ways through `updating`, so an unplug reappears as "
                 + "the dot rather than a bolt that can only ever be turned on")
+
+        // ---- The absent row, and the strap the page is actually connected to ----
+
+        // **A connected peripheral stops advertising.** Reopening the Device page starts a fresh
+        // discovery session, so the chosen strap — the one the hero above calls CONNECTED — is not in
+        // `discoveredStraps`; the absent row used to draw "Not in range" for it, with the footer
+        // insisting the app kept scanning for a strap it was holding. The rule now treats a held or
+        // forming link as present, while a disconnected current device still answers the row.
+        let chosen = StrapSelection(id: "strap-a", name: "Whoop Life")
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: chosen, discoveredIds: ["strap-a"], currentDevice: nil) == nil,
+            "A chosen strap in the discovery list is not the absent row")
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: chosen, discoveredIds: [], currentDevice: nil) == chosen,
+            "…and one nowhere in range is, with its remembered name")
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: chosen, discoveredIds: [],
+                currentDevice: WhoopDevice(id: "strap-a", connectionState: .connected)) == nil,
+            "The connected strap is not 'not in range' even though it stopped advertising")
+        for state in [WhoopConnectionState.connecting, .syncing, .error] {
+            assertTest(
+                DeviceViewModel.absentSelection(
+                    selected: chosen, discoveredIds: [],
+                    currentDevice: WhoopDevice(id: "strap-a", connectionState: state)) == nil,
+                "…and a \(state.rawValue.lowercased()) link still counts as present")
+        }
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: chosen, discoveredIds: [],
+                currentDevice: WhoopDevice(id: "strap-a", connectionState: .scanning)) == chosen,
+            "A scanning device with no link does not hide an absent strap")
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: chosen, discoveredIds: [],
+                currentDevice: WhoopDevice(id: "strap-a", connectionState: .disconnected)) == chosen,
+            "…while a disconnected current device is exactly the out-of-range row's case")
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: chosen, discoveredIds: [],
+                currentDevice: WhoopDevice(id: "strap-b", connectionState: .connected)) == chosen,
+            "Another strap being connected does not make the chosen one present")
+        assertTest(
+            DeviceViewModel.absentSelection(
+                selected: nil, discoveredIds: [], currentDevice: nil) == nil,
+            "No choice means no absent row")
     }
 }

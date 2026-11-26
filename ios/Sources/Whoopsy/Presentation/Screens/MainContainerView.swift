@@ -89,6 +89,20 @@ public struct MainContainerView: View {
     /// holds it in `@State`.
     private let healthMonitor: HealthMonitorViewModel
 
+    /// The Health tab's Blood Pressure Insights card. Stored beside `healthMonitor` for the same
+    /// reason: it is a tab, so its `.task`, its sheet and its card must share one subject, and `body`
+    /// re-evaluates.
+    private let bloodPressure: BloodPressureViewModel
+
+    /// The Health tab's Heart Screener — an Apple Health ECG when one exists, otherwise the strap's
+    /// beat-interval check. Stored with the other Health-tab subjects.
+    private let heartScreener: HeartScreenerViewModel
+
+    /// The Activity Routes history behind `More → Activity Routes`. Stored like every other page's
+    /// subject: `body` re-evaluates (this view observes `scenePhase`), so constructing it inline
+    /// would hand the page a new view model on every foreground.
+    private let activityRoutesViewModel: ActivityRoutesViewModel
+
     public init(container: DIContainer = .preview) {
         self.container = container
         // Two dependencies rather than one: the second is the `UNITS` preference, which is a
@@ -120,12 +134,23 @@ public struct MainContainerView: View {
             engine: container.syncEngine,
             keyStore: container.syncKeyStore,
             restore: container.restoreFromCloudUseCase,
-            missingCloudKey: container.missingCloudKey)
+            missingCloudKey: container.missingCloudKey,
+            sizes: container.measureSyncResourceSizesUseCase)
         self.healthMonitor = HealthMonitorViewModel(
             recoveryRepository: container.recoveryRepository,
             sleepRepository: container.sleepRepository,
             biometricRepository: container.biometricRepository,
             stepRepository: container.stepRepository,
+            userProfileRepository: container.userProfileRepository)
+        self.bloodPressure = BloodPressureViewModel(
+            repository: container.bloodPressureRepository,
+            estimateUseCase: container.bloodPressureEstimateUseCase)
+        self.heartScreener = HeartScreenerViewModel(
+            electrocardiograms: container.electrocardiogramRepository,
+            rhythm: container.analyzeRhythmUseCase)
+        self.activityRoutesViewModel = ActivityRoutesViewModel(
+            repository: container.workoutRepository,
+            biometricRepository: container.biometricRepository,
             userProfileRepository: container.userProfileRepository)
         self.deviceViewModel = DeviceViewModel(
             manage: container.manageBLEConnectionUseCase,
@@ -251,16 +276,7 @@ public struct MainContainerView: View {
                 // fast is the one thing that additionally knows it is still running. See
                 // `ActivityDetailViewModel.liveFast` for why the projection cannot carry that itself.
                 makeActivityDetailViewModel: { session, liveFast in
-                    ActivityDetailViewModel(
-                        session: session,
-                        workoutRepository: container.workoutRepository,
-                        userProfileRepository: container.userProfileRepository,
-                        biometricRepository: container.biometricRepository,
-                        recoveryRepository: container.recoveryRepository,
-                        // The route card's map. `UnavailableOfflineMaps` unless the app target linked
-                        // Mapbox — see `DIContainer.offlineMaps`, which carries the whole argument.
-                        offlineMaps: container.offlineMaps,
-                        liveFast: liveFast)
+                    makeActivityDetail(for: session, liveFast: liveFast)
                 }
             )
             .tabItem { Label("Home", systemImage: "house.fill") }
@@ -279,18 +295,30 @@ public struct MainContainerView: View {
             // page this tab used to draw — but drawing it here would be the link the instruction
             // removed. Its `RecoveryViewModel` is therefore not built for this tab any more; Home's
             // recovery ring keeps its own instance for `RecoveryDetailView`.
-            HealthTabView(healthMonitor: healthMonitor)
+            HealthTabView(
+                healthMonitor: healthMonitor,
+                bloodPressure: bloodPressure,
+                heartScreener: heartScreener)
                 .tabItem { Label("Health", systemImage: "heart.fill") }
-            // **The Energy tab is a study surface, and it reads nothing.**
+            MoreView(
+                routesViewModel: activityRoutesViewModel,
+                makeActivityDetailViewModel: { session, liveFast in
+                    makeActivityDetail(for: session, liveFast: liveFast)
+                })
+                .tabItem { Label(MoreView.tabTitle, systemImage: "ellipsis") }
+            // **The third tab is the three dots again, and it carries two rows.**
             //
-            // It began as today's strain under a new name and the user corrected that on 2026-10-30:
-            // *"its not going to move my stats energy tab is different study im conducting and should
-            // be ignored from app."* So it holds the map and nothing else — no `StrainViewModel`, no
-            // repository, no day. **That is the point rather than an omission**: a study surface that
-            // read the app's own rows could be mistaken for a view of them, and one that wrote any
-            // would put a diagram's assumptions into a person's history.
-            EnergyStudyView()
-                .tabItem { Label("Energy", systemImage: "figure.stand") }
+            // On the user's instruction — *"bring back the three dots as last link in lower bottom
+            // navigation and place link to energy on it"* — `More` returns as the last tab and the
+            // Energy page moves behind it. The bar's two daily pages stay Home and Health; the three
+            // dots are the shape this app already used for *the surfaces that are not one of those*,
+            // and `MoreView` keeps that shape with the two rows it now holds rather than a new control.
+            //
+            // **`EnergyStudyView` is still a study surface that reads nothing, and it is unchanged by
+            // the move.** It began as today's strain under a new name and the user corrected that on
+            // 2026-10-30: *"its not going to move my stats energy tab is different study im conducting
+            // and should be ignored from app."* No `StrainViewModel`, no repository, no day — a study
+            // surface that read the app's own rows could be mistaken for a view of them.
 
         }.tint(Theme.livePulseCyan).preferredColorScheme(.dark)
         // **The foreground half of the link's recovery.** A standing connect survives suspension, so
@@ -395,6 +423,27 @@ public struct MainContainerView: View {
 }
 
 extension MainContainerView {
+    /// The activity page's view model — one factory for the two pages that push it, so Home's rows and
+    /// the routes page's rows build the same screen from the same dependencies.
+    ///
+    /// **It is a method rather than a stored closure** because it is only ever called from a
+    /// `NavigationLink` destination or a `.navigationDestination` builder, both of which re-evaluate
+    /// inside the view; nothing holds an instance, so there is nothing for a property to keep.
+    private func makeActivityDetail(
+        for session: WorkoutSession, liveFast: ActiveFast?
+    ) -> ActivityDetailViewModel {
+        ActivityDetailViewModel(
+            session: session,
+            workoutRepository: container.workoutRepository,
+            userProfileRepository: container.userProfileRepository,
+            biometricRepository: container.biometricRepository,
+            recoveryRepository: container.recoveryRepository,
+            // The route card's map. `UnavailableOfflineMaps` unless the app target linked Mapbox —
+            // see `DIContainer.offlineMaps`, which carries the whole argument.
+            offlineMaps: container.offlineMaps,
+            liveFast: liveFast)
+    }
+
     /// Drains the strap's flash once each time it connects, without a button.
     ///
     /// **Once per connection, and the flag is what makes that true.** `SyncHistoricalDataUseCase`

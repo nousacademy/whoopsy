@@ -68,6 +68,41 @@ public final class UserDefaultsStrapModelRepository: StrapModelRepository, @unch
     }
 }
 
+/// Which strap the user chose, remembered in `UserDefaults`.
+///
+/// **One optional value under one key, rather than a map**, because there is exactly one chosen
+/// strap at a time — this is not the model map's shape and it must not become it. Choosing another
+/// strap replaces the value, and clearing it removes the key so `nil` means *never chosen* rather
+/// than *chosen and then forgotten*.
+///
+/// **The owner is the only writer after a first link, and a decode failure is `nil` rather than a
+/// guess.** A payload this build cannot read names a strap nobody can connect to, so the honest
+/// answer is *no choice*, which sends the app back through its first-run rule (link to the first
+/// strap heard and record it) instead of failing to link at all. The type shares
+/// `UserDefaultsStrapModelRepository`'s reason for `UserDefaults` over a table: a preference about
+/// hardware is not worth a frozen migration, and a peripheral identifier does not survive a
+/// reinstall either way.
+public final class UserDefaultsStrapSelectionRepository: StrapSelectionRepository, @unchecked Sendable {
+    private let defaults: UserDefaults
+    private let key = "org.whoopsy.selectedStrap"
+
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    public func selectedStrap() async -> StrapSelection? {
+        guard let data = defaults.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(StrapSelection.self, from: data)
+    }
+
+    public func setSelectedStrap(_ selection: StrapSelection?) async {
+        guard let selection else {
+            defaults.removeObject(forKey: key)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(selection) else { return }
+        defaults.set(data, forKey: key)
+    }
+}
+
 // `HealthKitBridge` declares its own `HealthKitSyncing` conformance — it moved to `Data/Health/`
 // and now carries real query code, so it no longer needs a conforming extension declared here.
 

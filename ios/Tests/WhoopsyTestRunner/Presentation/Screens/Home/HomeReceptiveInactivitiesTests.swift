@@ -197,6 +197,76 @@ enum HomeReceptiveInactivitiesTests {
                 "…and every entry recorded without a reading stores NULL rather than zero "
                     + "(\(unreadEntries.compactMap(\.pulseHz)))")
 
+            // ---- The energy tags the sheet writes ----
+
+            // **Both optional, both the owner's report, and neither derived.** The round trip is the
+            // assertion for `pulse_hz`'s reason: a mapper that dropped one would read back `nil`, which
+            // is also the honest value for an entry that named no point.
+            var taggedDraft = ReceptiveInactivityDraft()
+            taggedDraft.setName("Grounding")
+            taggedDraft.setPulseRate(30)
+            taggedDraft.setEnergyPoint(.root)
+            taggedDraft.setEnergyDirection(.entering)
+            if let tagged = taggedDraft.applying(to: day) {
+                try await repository.save(tagged)
+            }
+            let grounding = try await repository.getReceptiveInactivities(for: day)
+                .first { $0.name == "Grounding" }
+            assertTest(
+                grounding?.energyPoint == .root && grounding?.energyDirection == .entering,
+                "An entry saved with a point and a direction reads both back "
+                    + "(\(String(describing: grounding?.energyPoint)), "
+                    + "\(String(describing: grounding?.energyDirection)))")
+
+            // A closed vocabulary is a stored raw value, so the row that comes back is the case and
+            // not a display string the sheet happened to print.
+            assertTest(
+                grounding.map { $0.energyPoint?.rawValue == "root" } ?? false,
+                "…and the point is stored as its raw value rather than as its title")
+
+            // **Tapping the selected chip again clears it**, and that clear is an edit: a tag that
+            // could only be set would leave an entry naming something its owner never said.
+            var untaggingDraft = ReceptiveInactivityDraft(
+                grounding ?? ReceptiveInactivity(date: day, name: "Grounding"))
+            untaggingDraft.setEnergyPoint(.root)
+            assertTest(
+                !untaggingDraft.hasChanges(on: day),
+                "Writing the value a draft already holds is not a change, so re-tapping a selected "
+                    + "chip leaves SAVE dark")
+            untaggingDraft.setEnergyPoint(nil)
+            assertTest(
+                untaggingDraft.hasChanges(on: day)
+                    && untaggingDraft.applying(to: day)?.energyPoint == nil,
+                "…and clearing it is one that writes `nil` rather than leaving the old point behind")
+
+            // Every entry that named nothing stores both nulls — the ordinary case, and the value a
+            // defaulted case would replace with a claim nobody made.
+            let untaggedEntries = try await repository.getReceptiveInactivities(for: day)
+                .filter { $0.name != "Grounding" }
+            assertTest(
+                untaggedEntries.allSatisfy { $0.energyPoint == nil && $0.energyDirection == nil },
+                "…and every entry recorded without a tag stores NULL for both "
+                    + "(\(untaggedEntries.compactMap(\.energyPoint)))")
+
+            // ---- The wire keeps the tags on this phone ----
+
+            // `pulse_hz` crosses the wire and the tags do not, and the one conversion between the
+            // record and the row is where that split can silently invert. **The tags have no field on
+            // the row type at all** — a compile-time absence, so no test can see them leak — while the
+            // hertz must survive the copy or a saved reading never leaves the phone. This reads the
+            // sync's own public path rather than the internal conversion, so it pins what a sender
+            // actually receives.
+            let syncRows = try await db.syncReceptiveInactivityRows(
+                from: day, to: day.addingTimeInterval(86_400))
+            let groundingRow = syncRows.first { $0.name == "Grounding" }
+            assertTest(
+                groundingRow?.pulseHz == 0.5,
+                "A reading saved on an entry reaches the sync row, so it leaves the phone "
+                    + "(\(String(describing: groundingRow?.pulseHz)))")
+            assertTest(
+                groundingRow?.name == "Grounding",
+                "…and that row is the one the entry produced rather than a neighbour's")
+
         } catch {
             assertTest(false, "The receptive inactivity round trip threw: \(error)")
         }
@@ -546,9 +616,72 @@ enum HomeReceptiveInactivitiesTests {
             reflecting: ReceptiveInactivity(date: Date(), name: "Dream")
         ).children.compactMap(\.label)
         assertTest(
-            surface == ["id", "date", "name", "note", "startedAt", "pulseHz"],
-            "A receptive inactivity stores six things and derives nothing, so there is no end instant "
+            surface == ["id", "date", "name", "note", "startedAt", "pulseHz", "energyPoint",
+                        "energyDirection"],
+            "A receptive inactivity stores eight things and derives nothing, so there is no end instant "
                 + "to print a range from and no state for the row to be `ACTIVE` in (\(surface))")
+
+        // ---- The sheet's two shapes, and the two names it no longer offers ----
+
+        // **The guided sessions left the sheet and the picker on the user's instruction.** They are
+        // started from the `+` menu's own row, so the catalogue's list — the one the sheet's picker
+        // draws — must not hold either name, while `sessionNames` must, and the sheet's rule is down to
+        // the ordinary form and Clairaudience's note-and-time one.
+        assertTest(
+            !ReceptiveInactivityCatalog.names.contains(
+                ReceptiveInactivityCatalog.resonancePacerName)
+                && !ReceptiveInactivityCatalog.names.contains(
+                    ReceptiveInactivityCatalog.coolDownName),
+            "Neither guided session is in the sheet's picker any more")
+
+        assertTest(
+            ReceptiveInactivityCatalog.sessionNames == [
+                ReceptiveInactivityCatalog.resonancePacerName,
+                ReceptiveInactivityCatalog.coolDownName,
+                ReceptiveInactivityCatalog.srvName,
+            ],
+            "…and both are in the list the start picker draws "
+                + "(\(ReceptiveInactivityCatalog.sessionNames))")
+
+        // **The mark is asserted by symbol, and both spellings are asked for** — the session shipped
+        // as `Text-Only SRV` for an afternoon, and a row written then is still a row this app wrote.
+        // A wrong symbol name is not an error at runtime (it draws an empty chip), so this and §17's
+        // non-empty check are the only things between a typo and an invisible icon.
+        assertTest(
+            ActivityGlyph.mark(for: ReceptiveInactivityCatalog.srvName).symbols
+                == ["location.viewfinder"]
+                && ActivityGlyph.mark(for: "Text-Only SRV").symbols == ["location.viewfinder"],
+            "The SRV session draws the reticle, under its name and the one it shipped under ("
+                + "\(ActivityGlyph.mark(for: ReceptiveInactivityCatalog.srvName).symbols))")
+
+        assertTest(
+            ReceptiveInactivitySheet.form(for: ReceptiveInactivityCatalog.clairaudienceName)
+                == .noteOnly,
+            "Clairaudience draws a note and an optional time and nothing else")
+        assertTest(
+            ReceptiveInactivitySheet.form(for: "Dream") == .standard
+                && ReceptiveInactivitySheet.form(for: nil) == .standard
+                && ReceptiveInactivityCatalog.sessionNames.allSatisfy {
+                    ReceptiveInactivitySheet.form(for: $0) == .standard
+                },
+            "…and every other name, and no name at all, is the ordinary form — the session names "
+                + "included, because this sheet never draws them")
+
+        // A note and a time are the only two values that form can carry, and the draft writes both
+        // without the energy tags or a reading — which is what "nothing else" means on the storage
+        // side rather than only on the drawing. Its own day rather than the round-trip block's.
+        let formDay = calendar.date(from: DateComponents(year: 2026, month: 8, day: 15))!
+        var heardDraft = ReceptiveInactivityDraft()
+        heardDraft.setName(ReceptiveInactivityCatalog.clairaudienceName)
+        heardDraft.setNote("A voice at the edge of waking.")
+        heardDraft.setStart(formDay.addingTimeInterval(4 * 3600))
+        let heard = heardDraft.applying(to: formDay)
+        assertTest(
+            heard?.note == "A voice at the edge of waking."
+                && heard?.startedAt == formDay.addingTimeInterval(4 * 3600)
+                && heard?.energyPoint == nil && heard?.energyDirection == nil
+                && heard?.pulseHz == nil,
+            "…so a clairaudience entry stores its note and its time and neither tag nor a reading")
 
         // ---- The row that opens it ----
 

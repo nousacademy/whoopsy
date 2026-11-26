@@ -315,13 +315,18 @@ enum ProfileFormTests {
                 + "to answer. A resource added to the enum changes that answer, and this is the line that "
                 + "makes it a decision rather than an accident")
         assertTest(
+            ProfileDashboardView.biometricSamplesTileTitle == "BIOMETRIC SAMPLES"
+                && ProfileDashboardView.storageResourcesNote.contains("always LOCAL"),
+            "…and it is reported as the eighth tile rather than listed — its own title constant, and "
+                + "a note that says its badge never follows the destination")
+        assertTest(
             !SyncedResource.allCases.contains { $0.resourceName == "biometricSamples" }
                 && ProfileDashboardView.storageResourcesNote.contains("Biometric samples"),
-            "…and the eighth resource is named in the note rather than listed. Its absence is the list's "
-                + "most misleading property — the Worker carries it, so a reader who has seen the "
-                + "database's own documentation would expect it here — so a list that simply omitted it "
-                + "would read as this app forgetting one. The pair is asserted together: the enum's "
-                + "exclusion is the behaviour and the sentence is how a reader is told about it")
+            "…and the eighth resource is absent from `SyncedResource.allCases` while still named on "
+                + "the pane — as its own tile and in the note. Its exclusion from the enum is what "
+                + "keeps it off the wire; a screen that omitted it entirely would read as this app "
+                + "forgetting the largest table it holds. The pair is asserted together: the enum's "
+                + "exclusion is the behaviour and the copy is how a reader is told about it")
         assertTest(
             SyncedResource.allCases.allSatisfy { $0.rawValue == $0.rawValue.uppercased() },
             "…and every title is stored uppercase, because that is the case it is drawn in: this list "

@@ -117,6 +117,15 @@ public struct ReceptiveInactivity: Identifiable, Equatable, Hashable, Sendable {
     /// written by anything else either.
     public let pulseHz: Double?
 
+    /// The point on the column the entry reports energy at, or `nil` when the owner named none — which
+    /// is the ordinary case and not a gap. See `EnergyPoint` for why the vocabulary is closed and why
+    /// it is a report rather than a measurement.
+    public let energyPoint: EnergyPoint?
+
+    /// Which way the energy felt like it was moving, or `nil` for no answer. Declared after the point
+    /// so the `Mirror` order §14 asserts is the same as the field order.
+    public let energyDirection: EnergyDirection?
+
     /// The same reading in pulses a minute, for the control that produces it. `nil` when there is no
     /// reading; otherwise the stored hertz times sixty, rounded — the inverse of what the draft writes.
     public var pulseRatePerMinute: Int? {
@@ -125,13 +134,16 @@ public struct ReceptiveInactivity: Identifiable, Equatable, Hashable, Sendable {
 
     public init(
         id: UUID = UUID(), date: Date, name: String, note: String? = nil,
-        startedAt: Date? = nil, pulseHz: Double? = nil
+        startedAt: Date? = nil, pulseHz: Double? = nil,
+        energyPoint: EnergyPoint? = nil, energyDirection: EnergyDirection? = nil
     ) {
         self.id = id
         self.date = date.startOfDay
         self.name = name
         self.note = note
         self.startedAt = startedAt
+        self.energyPoint = energyPoint
+        self.energyDirection = energyDirection
         self.pulseHz = pulseHz.flatMap { hertz in
             guard hertz > 0 else { return nil }
             return min(hertz, PulseTiming.maximumRate / 60)

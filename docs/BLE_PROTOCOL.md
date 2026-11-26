@@ -1625,6 +1625,21 @@ deliberately ordered so the cheap, high-leverage answers come first.
    reading is not "iOS cannot bond" but "an implemented client tries, sometimes succeeds, and the
    failure mode is silent" — which is worse for this app than a refusal, because this app cannot
    distinguish a dropped link from a strap that is out of range.
+
+   **Measured on a 5.0 MG on 2026-11-21, and it is a third shape.** The confirmed `CLIENT_HELLO`
+   write returned `CBATTError.insufficientAuthentication` **0.36 s after it was issued**, while
+   `bluetoothd` logged `Pairing completed` / `lePairingCompleted` for the strap **0.22 s after that
+   callback**. The link did not drop and the standard `0x2A37` heart rate kept arriving — so the
+   first write's failure was the *start* of the just-works pairing, not a verdict on it. The failure
+   is also partial by design: with no bond, the standard heart-rate characteristic works and carries
+   **no R-R intervals** (`bytes=2`, `rrIntervals=0` on this strap), packet 40 and the IMU are never
+   armed, and the flash drain returns `0 records in 0 batches` — a screen can show a pulse while the
+   entire proprietary path is down. The recovery is a **reconnect**: the bond persists, so the next
+   link's hello is written on an encrypted link. If pairing still does not complete, the community
+   reference's own recovery applies — **put the strap into pairing mode (tap it until the LEDs flash
+   blue)**. `WhoopBLEManager` now retries the hello after a bond-refused write and treats any later
+   successful protected write as proof the bond is up; both are in `docs/GOTCHAS.md` under the
+   gotcha below.
 7. **Is each strap's RTC actually right — and which `SET_CLOCK` length does its firmware latch?**
    (§3, §4) — **now two questions, and the second is the highest-value capture in this document.**
    The *field* is settled: `[7:11]` is a real u32 unix time. Whether its *value* is right is not, and
@@ -1720,6 +1735,62 @@ an opcode and a payload walk on this side of the link. **The 5.0/MG is the oppos
 document had it backwards**: layout 21 is banked, so a flash drain *is* the motion capture there,
 and the separate thing that generation needs recorded is the enable sequence (`81` then `106`)
 rather than the samples.
+
+### The MG ECG family — reported, unverified, and deliberately not implemented
+
+**This project has no ECG decoder.** What follows is a record of the community reference's
+`PROTOCOL_ECG.md` so the question can be picked up from evidence rather than re-researched — not a
+spec to build from. The command table tags these IDs `S` (*supported for the named firmware; exact
+request, response or effect may still be incomplete*) and bounds the 5.0/MG at firmware
+**50.42.1.0**; this project's earlier sighting was **50.39.1.0**. The 4.0 column marks every one of
+them `U` — **the ECG family is MG-only** `[reported 5.0/MG, unverified]`.
+
+Payloads begin with command revision `01`; response `1` = success, `0` = failure.
+
+| ID (dec / hex) | Operation | Payload after the revision byte |
+| ---: | :--- | :--- |
+| 123 / `7B` | `SELECT_WRIST` | `01 01` right, `01 02` left |
+| 124 / `7C` | `TOGGLE_LABRADOR_DATA_GENERATION` | `01 01` stop, `01 02` / `01 03` start |
+| 125 / `7D` | Save raw ECG | `01 00` off, `01 01` on |
+| 126 / `7E` | Send raw ECG live | `01 00` off, `01 01` on |
+| 127 / `7F` | Save filtered ECG | `01 00` off, `01 01` on |
+| 139 / `8B` | Send filtered ECG live | `01 00` off, `01 01` on |
+
+**Frames**: byte 8 selects the packet type, byte 9 the layout; byte 10 is common sensor flags, not a
+command number.
+
+| Byte 8 | Byte 9 | Record | Length |
+| ---: | ---: | :--- | ---: |
+| 43 | 16 | Live raw ECG | 1,584 B |
+| 43 | 17 | Live filtered ECG | 240 B |
+| 47 | 16 | Historical raw ECG | 1,584 B |
+| 47 | 17 | Historical filtered ECG | 240 B |
+
+Shared header: offsets 8 type, 9 layout, 10 sensor flags, 11–14 sequence, 15–18 timestamp main word,
+19–20 additional timestamp word, 21–33 packed status. **Filtered (R17)**: offsets 34–233 are 100
+signed little-endian i16 slots, 234–235 two zero alignment bytes, 236–239 CRC32 over `[8, 236)`;
+declared count at offset 32 (≤ 100; larger counts are anomalous). **Raw (R16)**: offsets 32–33 a u16
+count (capacity 500), 34–1533 are 500 × 3-byte samples — `raw18 = ((b0 & 0x03) << 16) | (b1 << 8) | b2`,
+signed two's-complement 18-bit (−131,072…131,071), with `b0` bits 6 and 7 as flags — then an 11-halfword
+lead-off diagnostic count, 11 I-channel halfwords, 11 Q-channel halfwords, and CRC32 over `[8, 1580)`.
+The classifier/status block is offsets 21–31 (quality, presence/state-transition bits, classifier
+result and state, progress, four packed booleans, HR-related values, an HRV-related value with
+unresolved units).
+
+**What the source itself leaves unresolved** — and why nothing here may become a rhythm claim:
+
+- *"The complete workflow and physical waveform calibration have not been validated on hardware for
+  this version."* An accepted start does not prove the analog front end was configured.
+- **Sample rate is not established** — neither 500 raw slots nor 100 filtered slots implies a rate.
+- **Physical voltage scale is unresolved** — no microvolts per count for either waveform.
+- **The classifier fields have "no established diagnostic interpretation"** — result and state codes
+  are not clinical states, and quality/presence do not establish electrode contact.
+- Timestamp units, wrist-selection persistence, the distinct meaning of start argument `03`, and an
+  unconditional bound on filtered counts are all unresolved.
+
+A verdict computed from those bytes would be this app's invention, which is the reason
+`docs/TODO.md` §8 still marks the strap's ECG `[ ]` and `docs/ALGORITHMS.md` §12 routes the Heart
+Screener card to an Apple Health ECG or the strap's beat-interval check instead.
 
 ---
 

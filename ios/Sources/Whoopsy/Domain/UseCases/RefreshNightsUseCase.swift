@@ -152,13 +152,18 @@ public actor RefreshNightsUseCase {
         // **The three instants, for the capture that has to explain a skip.** A night left as a
         // fragment is diagnosed from exactly this line: a stored end far behind a watermark that is
         // itself far behind the edge says the row saw data the night did not include, and the
-        // figures make that arithmetically checkable rather than a theory.
+        // figures make that arithmetically checkable rather than a theory. `ownEdge` is the fourth
+        // fact — the watermark sitting *at* the end is a classification that ran out of evidence
+        // there, and it is the one that reopens a long fragment the two-hour floor cannot.
+        let ownEdge = SleepReclassification.endedAtItsOwnEvidenceEdge(
+            watermark: watermark, nightEnd: stored.endTime)
         CaptureLog.decision(
             "NIGHTS check day=\(day.ISO8601Format()) "
                 + "watermark=\(watermark.ISO8601Format()) "
                 + "end=\(stored.endTime.ISO8601Format()) "
                 + "edge=\(edge?.ISO8601Format() ?? "-") "
-                + "dataEdge=\(stored.endedAtDataEdge.map { String(describing: $0) } ?? "-") owed=\(owed)")
+                + "dataEdge=\(stored.endedAtDataEdge.map { String(describing: $0) } ?? "-") "
+                + "ownEdge=\(ownEdge) owed=\(owed)")
         return (owed, stored)
     }
 }

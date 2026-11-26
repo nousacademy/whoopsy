@@ -4,6 +4,19 @@ public protocol WhoopBLEDeviceRepository: Sendable {
     /// Stream of peripheral device status changes
     var deviceStream: AsyncStream<WhoopDevice> { get }
 
+    /// Every WHOOP strap heard during the current discovery session, strongest signal first.
+    ///
+    /// **A list stream beside `deviceStream`, not a second use of it.** `deviceStream` describes the
+    /// one link this app holds — its battery, connection state and firmware — while this describes
+    /// the straps on the air around it, none of which are connected. Folding them would make the
+    /// Device page's hero show a strap merely because it advertised.
+    ///
+    /// The session is what the list means: `startDiscovery()` clears it, and each strap appears once
+    /// with the signal it was first heard at. A strap that walks away during the session therefore
+    /// stays listed until the next scan, which is why the page's control says *scan again* rather
+    /// than drawing an age it does not measure.
+    var discoveredStrapsStream: AsyncStream<[WhoopDevice]> { get }
+
     /// Stream of incoming decoded biometric samples
     var liveTelemetryStream: AsyncStream<BiometricSample> { get }
 
@@ -51,14 +64,43 @@ public protocol WhoopBLEDeviceRepository: Sendable {
     /// stored biometrics live — reached the store as counts and no rows.
     var historicalTelemetryStream: AsyncStream<BiometricSample> { get }
 
-    /// Scan for nearby WHOOP straps
+    /// Scan for nearby WHOOP straps **and connect to the chosen one as soon as it is heard**.
+    ///
+    /// This is the automatic path: `rearmConnection()` and the foreground use it. It is not the
+    /// Device page's list — see `startDiscovery()` — because a scan that adopts whichever strap it
+    /// hears first cannot show the others.
     func startScanning() async throws
 
-    /// Stop scanning
+    /// Stop scanning, whichever mode the scan was in.
     func stopScanning() async
 
-    /// Connect to a specific WHOOP device ID
+    /// Scan for nearby WHOOP straps **without connecting to any of them**, publishing each to
+    /// `discoveredStrapsStream`. The Device page's list.
+    ///
+    /// The difference from `startScanning()` is the whole feature: this never adopts a peripheral,
+    /// so the user's tap is what chooses. It also clears the accumulated list, so each invocation is
+    /// a fresh session rather than a union with a scan from an hour ago.
+    func startDiscovery() async
+
+    /// Stop the discovery scan and leave the accumulated list as it was.
+    func stopDiscovery() async
+
+    /// Connect to a specific WHOOP device ID.
+    ///
+    /// The id must be one the current discovery session heard; an id from a previous session or a
+    /// previous install is not something CoreBluetooth can connect to.
     func connect(to deviceId: String) async throws
+
+    /// The strap the user chose, or `nil` when they never have.
+    func selectedStrap() async -> StrapSelection?
+
+    /// Remembers `deviceId` as the chosen strap and connects to it, replacing a different link.
+    ///
+    /// **Returns `false` without side effects when the id is not in the current discovery set** —
+    /// the honest answer for a row that went away between the scan and the tap. A `Void` return
+    /// would let a screen report *connecting* over a strap nothing heard.
+    @discardableResult
+    func selectStrap(_ deviceId: String) async -> Bool
 
     /// Disconnect from the current strap
     func disconnect() async

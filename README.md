@@ -76,7 +76,7 @@ on one unit, and being specific about what that proved is more useful than a fea
   a WHOOP data export, and that path is covered end to end by the test suite.
 
 What *is* solid: the domain model, the scoring maths, the persistence layer, the import pipeline, and
-a 3720-assertion test runner that pins the behaviour of all of them.
+a 3769-assertion test runner that pins the behaviour of all of them.
 
 ---
 
@@ -121,8 +121,8 @@ covers the whole history instead of two models disagreeing on one chart.
   CSV export), and **Storage** (the cloud sync's key, a `DEVICE STORAGE │ WHOOPSY SYNC API`
   destination that only says where the next write goes, the span of days a run would carry, and the
   seven resources that list names)
-- **Device** — pushed from Home's status badge: connection and battery, the strap model picker, the
-  pairing controls and the live heart-rate broadcast
+- **Device** — pushed from Home's status badge: connection and battery, the straps-in-range list
+  (choose which nearby strap the app uses), the unpair control and the live heart-rate broadcast
 - **More** — Settings alone, which is the Anonymous diagnostics toggle
 
 ---
@@ -140,10 +140,11 @@ file and `CLAUDE.md` are the only two left at the repo root.
 | [`PAGES.md`](docs/PAGES.md) | **The screens.** Every page, the figures it draws, and a link per figure to the step that produces it and the maths behind it. |
 | [`DATAFLOW.md`](docs/DATAFLOW.md) | **Where numbers come from.** Every input path, who writes each table and what provenance it stamps, the foreground order, and the concurrency rule reads obey. |
 | [`DEAD_WHOOP_BAND.md`](docs/DEAD_WHOOP_BAND.md) | **The strap → phone path.** Connect and keep-alive, the five streams, the decode chain, the flash drain, and what each record type writes. |
+| [`ENERGY_GUIDE.md`](docs/ENERGY_GUIDE.md) | **The Energy tab's map.** The seven vortices, the currents and constrictions the drawing shows, its vocabulary, and what it refuses to draw — a study surface, not a measurement. |
 | [`ALGORITHMS.md`](docs/ALGORITHMS.md) | **The maths.** RMSSD/SDNN, the Strain model, the Recovery z-score, sleep staging, sleep need — with constants and citations. |
 | [`BLE_PROTOCOL.md`](docs/BLE_PROTOCOL.md) | **Bluetooth.** GATT UUIDs for all three straps, both `0xAA` envelopes, CRC layout, handshake sequence. |
 | [`GOTCHAS.md`](docs/GOTCHAS.md) | **Every trap this repo has hit**, with the measurement that exposed it. |
-| [`TESTING.md`](docs/TESTING.md) | **The suite, section by section** — what each of the 28 sections asserts. |
+| [`TESTING.md`](docs/TESTING.md) | **The suite, section by section** — what each of the 29 sections asserts. |
 | [`CLAUDE.md`](CLAUDE.md) | **Working in this repo.** Build and test commands, and the hard-won gotchas that are not obvious from the code. Also the entry point for AI-assisted development. |
 | [`BACKEND.md`](docs/BACKEND.md) | **The optional backend.** The Worker's resources, routes, gates, deployment, and the app-side sync configuration. Not required to build or run the app. |
 
@@ -158,7 +159,7 @@ whoopsy/
 ├── ios/              the app — one SwiftPM package plus Whoopsy.xcodeproj
 │   ├── Sources/      Whoopsy/ (the four layers) and WhoopsyLiveActivityKit/
 │   ├── App/          Xcode-only sources: iOS/, Map/, LiveActivity/, Config/
-│   └── Tests/        WhoopsyTestRunner/ — the hand-rolled 3720-assertion suite,
+│   └── Tests/        WhoopsyTestRunner/ — the hand-rolled 3769-assertion suite,
 │                     mirroring Sources/Whoopsy/ file for file
 ├── backend/          optional Cloudflare Worker — see docs/BACKEND.md
 ├── shared/           one {resource}/openapi.json per route, generated
@@ -423,11 +424,11 @@ and compare its size and timestamp against the built one.
 
 ### Tests
 
-The suite is a hand-rolled assertion runner rather than XCTest — 28 sections, 3720 assertions, and no
+The suite is a hand-rolled assertion runner rather than XCTest — 29 sections, 3769 assertions, and no
 test discovery:
 
 ```bash
-make test                 # build + run all 28 sections
+make test                 # build + run all 29 sections
 make test SECTIONS=13,15  # just those two
 ```
 
@@ -436,7 +437,7 @@ deleted sources and the link fails) and hands the runner an absolute `#filePath`
 longer cares which directory you run it from. It ends with one machine-readable line:
 
 ```
-SUITE sections=1,2,...,28 assertions=3720 failed=0 exit=0
+SUITE sections=1,2,...,29 assertions=3769 failed=0 exit=0
 ```
 
 Read that line rather than the scrollback — the suite has no test discovery, so a section that

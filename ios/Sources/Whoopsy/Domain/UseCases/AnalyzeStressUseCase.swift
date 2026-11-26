@@ -24,6 +24,15 @@ public final class AnalyzeStressUseCase: Sendable {
         self.calendar = calendar
     }
 
+    /// Whether this instance can judge a window whose samples carry no accelerometer.
+    ///
+    /// **The strap's live records carry no motion lane**, so the stillness gate falls back to the
+    /// `motionEpochs` the recorder writes. An analyzer without that fallback refuses every live-only
+    /// window `notResting`, however still the wrist is — measured 2026-11-21, where a bucket holding
+    /// six still epochs at 1.019 G was one of sixteen refused. `DIContainer` passes the repository
+    /// and §6 asserts this reads `true`; `nil` is the fixtures' state and, in a build, a bug.
+    public var hasMotionFallback: Bool { motionRepository != nil }
+
     /// The day's activation — the aggregate and the windows behind it — or `nil` when it has none.
     ///
     /// `nil` covers two situations this model cannot tell apart from the data it holds, and reports

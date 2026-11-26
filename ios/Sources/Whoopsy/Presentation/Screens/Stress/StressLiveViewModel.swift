@@ -49,6 +49,20 @@ import SwiftUI
 
     public private(set) var isTicking = false
 
+    /// Whether the tick is waiting for the strap to send anything at all.
+    ///
+    /// **Distinct from a refused window**, and the page needs the difference: no samples is a link
+    /// that is not carrying data, while a refused window is data that arrived and failed one of the
+    /// model's three gates. "Nothing on screen" otherwise covers both.
+    public private(set) var awaitingSamples = false
+
+    /// Why the most recent complete bucket was refused, or `nil` when the last one scored.
+    ///
+    /// The page turns this into one sentence naming the missing input — a heart rate with no R-R
+    /// intervals and a heart rate with no motion are two different problems, and the capture line
+    /// alone was the only place they could be told apart.
+    public private(set) var lastRefusal: StressWindowRefusal?
+
     /// The day being shown, for the header and the chart's calendar bounds.
     public private(set) var date: Date = Date()
 
@@ -56,9 +70,13 @@ import SwiftUI
     private let motionRepository: (any MotionEpochRepository)?
     private let calendar: Calendar
     private let tickInterval: Duration
+    /// The clock a tick reads. Injected so the suite can drive a tick at a fixed instant inside the
+    /// waking window; production takes the default.
+    private let now: () -> Date
 
     private var baseline: StressBaseline?
     private var anchor: Date?
+    private var hasLoggedNoSamples = false
 
     /// Every window the gates let through, scored or not — the priors a recent baseline is built
     /// from.
@@ -75,12 +93,14 @@ import SwiftUI
         biometricRepository: any BiometricRepository,
         motionEpochRepository: (any MotionEpochRepository)? = nil,
         calendar: Calendar = .current,
-        tickInterval: Duration = .seconds(60)
+        tickInterval: Duration = .seconds(60),
+        now: @escaping () -> Date = { Date() }
     ) {
         self.biometricRepository = biometricRepository
         self.motionRepository = motionEpochRepository
         self.calendar = calendar
         self.tickInterval = tickInterval
+        self.now = now
     }
 
     /// Seeds the page from Home's already-computed day and, for today, ticks until cancelled.
@@ -88,20 +108,7 @@ import SwiftUI
     /// The loop is the `.task` the page attaches, so leaving the screen cancels it — there is no
     /// detached timer to stop.
     public func run(day: StressDay?, date: Date) async {
-        self.date = date
-        windows = day?.windows ?? []
-        latest = windows.last
-        priors = windows
-        baseline = day?.baseline
-        // A day exists and carries no baseline exactly when it was scored relative to its own
-        // preceding hours — `StressDay`'s own rule — so the page can name that reference even though
-        // there are four numbers nowhere to read it from.
-        baselineScope = day.map { $0.baseline?.scope ?? .recent(span: StressMath.recentBaselineSpan) }
-        anchor = windows.first?.start
-        // A carried baseline makes a tick possible on its own; without one the day is
-        // recent-relative and the windows' own features are the reference, so the anchor is what
-        // matters. Either way the page has to know where the grid starts.
-        canScoreLive = anchor != nil
+        prepare(day: day, date: date)
 
         guard canScoreLive, calendar.isDateInToday(date) else { return }
 
@@ -117,16 +124,57 @@ import SwiftUI
         }
     }
 
+    /// Seeds the page from Home's day **without starting the loop** — the first half of `run`.
+    ///
+    /// Public so the suite can exercise one tick (`scoreOnce()`) without an unbounded task, and so a
+    /// caller can re-seed a page it already owns. It is not a second way to start ticking.
+    public func prepare(day: StressDay?, date: Date) {
+        self.date = date
+        windows = day?.windows ?? []
+        latest = windows.last
+        priors = windows
+        baseline = day?.baseline
+        // A day exists and carries no baseline exactly when it was scored relative to its own
+        // preceding hours — `StressDay`'s own rule — so the page can name that reference even though
+        // there are four numbers nowhere to read it from.
+        baselineScope = day.map { $0.baseline?.scope ?? .recent(span: StressMath.recentBaselineSpan) }
+        anchor = windows.first?.start
+        // **A stored window is no longer required to start.** The analyzer anchors its grid on the
+        // first sample of the day's waking window, so the live monitor can establish the same anchor
+        // itself — and requiring one stored window left the monitor dead on exactly the days it is
+        // for: a fresh day, or any day Home has not reloaded since the strap started sending. A
+        // carried baseline still makes scoring immediate; without one the first hour builds the
+        // recent reference, which is the model's own rule rather than a startup failure.
+        canScoreLive = StressMath.wakingWindow(on: date.startOfDay, calendar: calendar) != nil
+        hasLoggedNoSamples = false
+        awaitingSamples = false
+        lastRefusal = nil
+    }
+
+    /// One tick: scores every bucket that has completed since the last stored window.
+    ///
+    /// Exposed so the suite can drive the decision without `run`'s unbounded loop; the loop's body is
+    /// exactly this call.
+    public func scoreOnce() async {
+        await scoreNewWindows()
+    }
+
     /// Scores every bucket that has completed since the last stored window.
     private func scoreNewWindows() async {
-        guard let anchor else { return }
         // **The live half scores only the hours the model scores.** The analyzer filters to
         // `StressMath.wakingWindow` before it buckets anything, so a tick that ran past the window's
         // end would add a window the stored day could never hold — and the day average would drift
         // downwards through the evening for a reason nothing on screen would explain.
         guard let waking = StressMath.wakingWindow(on: date.startOfDay, calendar: calendar)
         else { return }
-        let now = Date()
+        let now = self.now()
+        // Established lazily, because a day with no stored window still has a first sample to anchor
+        // on — and until samples arrive there is no grid to score, which is a wait rather than an
+        // absence. See `resolveAnchor`.
+        guard let anchor = await resolveAnchor(waking: waking, now: now) else {
+            awaitingSamples = true
+            return
+        }
         let windowSeconds = StressMath.windowSeconds
 
         // The next bucket index the line does not hold. `windows.count` is not it: the analyzer omits
@@ -144,7 +192,19 @@ import SwiftUI
 
         let samples = (try? await biometricRepository.getSamples(from: start, to: now)) ?? []
         let epochs = (try? await motionRepository?.getMotionEpochs(from: start, to: now)) ?? []
-        guard !samples.isEmpty else { return }
+        guard !samples.isEmpty else {
+            awaitingSamples = true
+            // **One line, not one a minute.** A page that is open over a strap sending nothing
+            // otherwise looks exactly like a model whose gates refuse everything, and the two
+            // need opposite answers: wait for the link, or look at what it is sending.
+            if !hasLoggedNoSamples {
+                hasLoggedNoSamples = true
+                CaptureLog.shared.append(
+                    "STRESS live no-samples day=\(date.startOfDay.ISO8601Format()) "
+                        + "from=\(start.ISO8601Format()) to=\(now.ISO8601Format())")
+            }
+            return
+        }
 
         var index = nextIndex
         var bucketStart = start
@@ -157,13 +217,26 @@ import SwiftUI
 
             // The gate first, because the window's features are needed for the **next** window's
             // recent baseline whether or not this one scores.
-            guard case let .features(features) = StressWindowEvaluator.features(
+            let extraction = StressWindowEvaluator.features(
                 samples: bucketSamples, motionMagnitudes: magnitudes)
-            else {
+            awaitingSamples = false
+            guard case let .features(features) = extraction else {
+                // **Which gate refused it, and with what it was handed.** `short=` with `rr=0` is a
+                // heart rate that carries no intervals; `notResting` with `motion=0` is a live
+                // record with no motion lane and no recorded epochs — a link problem rather than a
+                // still-wrist verdict. One line per five-minute bucket is bounded, and it is the
+                // only place the live half can say why the chart is empty.
+                if case let .refused(refusal) = extraction { lastRefusal = refusal }
+                let rr = bucketSamples.compactMap(\.rrIntervalMs).count
+                CaptureLog.shared.append(
+                    "STRESS live refused day=\(date.startOfDay.ISO8601Format()) "
+                        + "start=\(bucketStart.ISO8601Format()) "
+                        + "samples=\(bucketSamples.count) rr=\(rr) motion=\(magnitudes.count)")
                 index += 1
                 bucketStart = anchor.addingTimeInterval(Double(index) * windowSeconds)
                 continue
             }
+            lastRefusal = nil
 
             // `baseline` is the personal one the day carried. Without it this day is
             // recent-relative, and the reference is the windows already seen — the same rule
@@ -188,5 +261,28 @@ import SwiftUI
             index += 1
             bucketStart = anchor.addingTimeInterval(Double(index) * windowSeconds)
         }
+    }
+
+    /// The grid's origin: the stored day's first window, or — on a day with none — the first sample
+    /// of the day's waking window.
+    ///
+    /// **The second half is what makes the monitor live on a fresh day.** `AnalyzeStressUseCase`
+    /// groups samples into buckets anchored on the first sample it reads, so a sample is the same
+    /// anchor the analyzer would have used; a stored window's start is already a point on that grid.
+    /// Until either exists there is nothing to score, and returning `nil` leaves the tick waiting
+    /// rather than ending the page's loop — the next minute tries again, which is why a monitor
+    /// opened before the strap starts sending begins on its own.
+    private func resolveAnchor(waking: Range<Date>, now: Date) async -> Date? {
+        if let anchor { return anchor }
+        let end = min(now, waking.upperBound)
+        guard end > waking.lowerBound else { return nil }
+        let samples = (try? await biometricRepository.getSamples(
+            from: waking.lowerBound, to: end)) ?? []
+        guard let first = samples.first?.timestamp else { return nil }
+        anchor = first
+        CaptureLog.shared.append(
+            "STRESS live anchor day=\(date.startOfDay.ISO8601Format()) "
+                + "start=\(first.ISO8601Format()) from=\(samples.count) sample(s)")
+        return first
     }
 }

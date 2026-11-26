@@ -45,15 +45,39 @@ public enum ResonanceCoherenceMath {
     /// at all. The pacer therefore shows *building* until it has this much, and says so.
     public static let minimumWindowSeconds: TimeInterval = 120
 
-    /// The share of the trace's power in `peakBand`, as a fraction of `fullBand`.
+    /// The band counted as *at the breathing rate*, centred on the rate the session is actually
+    /// breathing at.
+    ///
+    /// **The centre moves with the session, and the default is the protocol's 0.1 Hz.** A voice-guided
+    /// cycle is longer than the pattern's arithmetic — the cue is spoken before each hold — so breathing
+    /// settles below six a minute. Measuring that against a fixed 0.1 Hz band would report a *lower*
+    /// coherence the calmer the breathing got, which is backwards; the gauge's own caption says *"at the
+    /// breathing frequency"*, and this is the function that makes that true.
+    public static func peakBand(around targetHz: Double) -> ClosedRange<Double> {
+        let halfWidth = 0.02
+        return max(0.02, targetHz - halfWidth)...max(0.04, targetHz + halfWidth)
+    }
+
+    /// The band the ratio is taken over, widened when the target sits below the fixed band's foot.
+    public static func fullBand(around targetHz: Double) -> ClosedRange<Double> {
+        min(fullBand.lowerBound, targetHz - 0.03)...max(fullBand.upperBound, targetHz + 0.03)
+    }
+
+    /// The share of the trace's power in the breathing band, as a fraction of the surrounding band.
     ///
     /// - Parameter samples: `(time, heart rate)` in seconds and beats per minute, in the order they
     ///   arrived. Gaps are interpolated across rather than dropped: a missed second is not a slower
     ///   heart, and deleting it would smear the frequency axis the ratio is read off.
+    /// - Parameter targetHz: the rate the session is breathing at. `targetHz` — the protocol's 0.1 Hz —
+    ///   unless the caller is watching a slower cycle and has measured it, as the voice-guided pacer
+    ///   does.
     /// - Returns: `0...1`, or `nil` when there is not enough of a trace to answer — fewer than two
     ///   minutes, or a trace with no variation at all (a perfectly constant rate has no spectrum, and
     ///   reporting `0` would say "not coherent" about a trace that said nothing).
-    public static func coherence(samples: [(time: TimeInterval, value: Double)]) -> Double? {
+    public static func coherence(
+        samples: [(time: TimeInterval, value: Double)],
+        targetHz: Double = ResonanceCoherenceMath.targetHz
+    ) -> Double? {
         guard let first = samples.first?.time, let last = samples.last?.time else { return nil }
         let span = last - first
         guard span >= minimumWindowSeconds, samples.count >= 2 else { return nil }
@@ -93,8 +117,8 @@ public enum ResonanceCoherenceMath {
             return total
         }
 
-        let peak = bandPower(in: peakBand)
-        let full = bandPower(in: fullBand)
+        let peak = bandPower(in: peakBand(around: targetHz))
+        let full = bandPower(in: fullBand(around: targetHz))
         guard full > 0 else { return nil }
         return min(max(peak / full, 0), 1)
     }

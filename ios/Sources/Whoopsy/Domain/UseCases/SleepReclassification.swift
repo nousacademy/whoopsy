@@ -94,7 +94,16 @@ public enum SleepReclassification {
             // could not reopen.
             return true
         case .some(false):
-            // Trimmed at a wake, so only input inside the grace after it can still belong to the night.
+            // Trimmed at a wake, so only input inside the grace after it can still belong to the night
+            // — **unless the row was classified at the edge of its own evidence.** A classification
+            // that ran mid-night (a foreground, or the drain a reconnect starts) sees its newest input
+            // at the stored end; the epoch that closed the span may be a stir rather than a wake, and
+            // the rest of the night had not arrived yet. `endedAtDataEdge` cannot tell those apart,
+            // because a stir inside the grace is exactly what a wake looks like. The row's own
+            // watermark can: input **continuing** past the end is a wake, input **stopping** at the end
+            // is the edge of what the classifier had. Without this branch the two-hour floor below is
+            // the only thing that reopens such a row, so a fragment longer than that is frozen.
+            if endedAtItsOwnEvidenceEdge(watermark: watermark, nightEnd: nightEnd) { return true }
             return inputEdge <= nightEnd.addingTimeInterval(extensionGraceSeconds)
         case .none:
             // No verdict recorded — every row written before `v40`. One re-classification stamps it,
@@ -102,5 +111,25 @@ public enum SleepReclassification {
             // per such row rather than on every foreground.
             return true
         }
+    }
+
+    /// Whether a night's newest **seen** input stops at its own end.
+    ///
+    /// The row's `scoredThrough` is what the classification actually saw, so a watermark at (or a
+    /// rounding step before) the end means the classifier ran out of evidence there — not that the
+    /// wearer woke there. Input continuing for longer than `extensionGraceSeconds` past the end is the
+    /// opposite: the classifier saw awake time after the night and still closed it, which is a wake it
+    /// can stand behind.
+    ///
+    /// The comparison is **two-sided**: a watermark at the end (to within a rounding window) is the
+    /// edge, while a watermark hours *after* the end is the opposite fact — the classifier saw the
+    /// wearer awake and closed the night anyway. A one-sided `nightEnd - watermark <= grace` would
+    /// call every later instant an edge, which is the churn rule inverted.
+    ///
+    /// **A duration floor cannot answer this**, which is why it is a separate question. The two-hour
+    /// `provisionalNightSeconds` catches a short fragment whatever its tail; this catches a long one
+    /// classified mid-night. Each has a hole the other fills.
+    public static func endedAtItsOwnEvidenceEdge(watermark: Date, nightEnd: Date) -> Bool {
+        abs(nightEnd.timeIntervalSince(watermark)) <= extensionGraceSeconds
     }
 }

@@ -238,5 +238,98 @@ enum LocalDatabaseManagerSyncTests {
             let bareRow = try await db.syncRows(from: day(-801), to: day(-800))
             assertTest(bareRow.first?.source == nil, "…and a nil provenance is stored as nil, not as a label")
         }
+
+        // MARK: A restore must not erase the local-only energy tags
+
+        // **A sync row has no fields for `energy_point`/`energy_direction` (`v43`), and `save` is
+        // INSERT-or-REPLACE** — so a restore that built the record from the wire alone NULLed both,
+        // silently erasing a tag this phone is the only holder of. The upsert now carries the
+        // existing row's two local columns over, while every wire field is still the arriving row's
+        // (the note changes here, which is what proves this is an upsert and not a skip).
+        do {
+            let db = LocalDatabaseManager(inMemory: true)
+            let entryDay = day(-700)
+            let id = UUID().uuidString
+            try await db.saveReceptiveInactivity(ReceptiveInactivityRecord(
+                id: id, date: entryDay, name: "Grounding", note: "old note",
+                startedAt: entryDay.addingTimeInterval(-3_600),
+                energyPoint: EnergyPoint.root.rawValue,
+                energyDirection: EnergyDirection.entering.rawValue))
+
+            try await db.saveSyncReceptiveInactivityRows([
+                ReceptiveInactivitySyncRow(
+                    id: id, date: entryDay, name: "Grounding", note: "from the API",
+                    startedAt: entryDay.addingTimeInterval(-3_600))
+            ])
+
+            let restored = try await db.getReceptiveInactivities(on: entryDay)
+                .first { $0.id == id }
+            assertTest(
+                restored?.note == "from the API",
+                "The sync row's own fields are written on the restore (note: \(restored?.note ?? "nil"))")
+            assertTest(
+                restored?.energyPoint == EnergyPoint.root.rawValue,
+                "…and the local-only energy point survives it (got "
+                    + "\(restored?.energyPoint ?? "nil"))")
+            assertTest(
+                restored?.energyDirection == EnergyDirection.entering.rawValue,
+                "…as does the direction (got \(restored?.energyDirection ?? "nil"))")
+
+            // A row this phone has never seen inserts with no tags, rather than borrowing another's.
+            let freshID = UUID().uuidString
+            try await db.saveSyncReceptiveInactivityRows([
+                ReceptiveInactivitySyncRow(
+                    id: freshID, date: entryDay, name: "Meditation", note: nil, startedAt: nil)
+            ])
+            let fresh = try await db.getReceptiveInactivities(on: entryDay)
+                .first { $0.id == freshID }
+            assertTest(
+                fresh != nil && fresh?.energyPoint == nil && fresh?.energyDirection == nil,
+                "A new synced row carries no local-only tags")
+        }
+
+        // MARK: The pane's sizes are the tables' pages, and the mapping is the assertion
+
+        // **Seven sizes over seven differently-named tables.** This phone's tables are not the
+        // Worker's resource names — `user_profiles`, `stepCounts` and `receptive_inactivities` are
+        // snake_case or camelCase where the resource's `resourceName` is not — so a measurer that
+        // derived a table name from the resource would throw or read zero on three of the seven. The
+        // sizes are read through the use case the pane uses, on a database with two known rows and
+        // five empty tables; SQLite gives every created table at least a root page, so the assertion
+        // is that every resource answers a positive size and that the table holding the written rows
+        // is larger than an empty one.
+        do {
+            let db = LocalDatabaseManager(inMemory: true)
+            try await db.saveSyncRows((0 ..< 200).map { rowOn(-700 - $0) })
+            try await db.saveReceptiveInactivity(ReceptiveInactivityRecord(
+                id: UUID().uuidString, date: day(-700), name: "Grounding",
+                note: nil, startedAt: nil))
+
+            let measured = try await MeasureSyncResourceSizesUseCase(store: db).execute()
+            let sizes = measured.resources
+            assertTest(
+                sizes.count == SyncedResource.allCases.count,
+                "Every resource answers a size, so no tile is left to draw a dash on an open pane "
+                    + "(\(sizes.keys.count) of \(SyncedResource.allCases.count))")
+            assertTest(
+                sizes.values.allSatisfy { $0 > 0 },
+                "…and every size is positive, because SQLite allocates a root page to a table even "
+                    + "before a row is written (\(sizes.values.sorted()))")
+            assertTest(
+                (sizes[.recoveries] ?? 0) > (sizes[.stepCounts] ?? 0),
+                "…and the table holding two hundred rows is larger than an empty one, which is what "
+                    + "makes this a measurement rather than a constant "
+                    + "(recoveries \(sizes[.recoveries] ?? -1), steps \(sizes[.stepCounts] ?? -1))")
+            assertTest(
+                measured.biometricSamples > 0,
+                "…and the phone-local `biometric_samples` table is measured beside the seven without "
+                    + "becoming one of them (\(measured.biometricSamples) bytes)")
+            assertTest(
+                ProfileDashboardView.byteSizeText(0) == "0 bytes"
+                    && ProfileDashboardView.byteSizeText(1_572_864).contains("MB"),
+                "The tile's figure spells zero out and formats a real size in its own unit "
+                    + "(\(ProfileDashboardView.byteSizeText(0)), "
+                    + "\(ProfileDashboardView.byteSizeText(1_572_864)))")
+        }
     }
 }

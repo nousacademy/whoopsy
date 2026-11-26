@@ -11,6 +11,11 @@ public final class ManageBLEConnectionUseCase: Sendable {
         bleRepository.deviceStream
     }
 
+    /// Every WHOOP strap heard during the current discovery session, strongest signal first.
+    public var discoveredStrapsStream: AsyncStream<[WhoopDevice]> {
+        bleRepository.discoveredStrapsStream
+    }
+
     /// The strap's live heart rate and R-R notifications, for the Device page's pulse reading.
     ///
     /// Forwarded rather than copied, exactly as `deviceStream` is: the BLE layer's registry is
@@ -28,8 +33,27 @@ public final class ManageBLEConnectionUseCase: Sendable {
         await bleRepository.stopScanning()
     }
 
+    /// Scans without connecting, so the Device page can list what is in range.
+    public func startDiscovery() async {
+        await bleRepository.startDiscovery()
+    }
+
+    public func stopDiscovery() async {
+        await bleRepository.stopDiscovery()
+    }
+
     public func connect(to deviceId: String) async throws {
         try await bleRepository.connect(to: deviceId)
+    }
+
+    public func selectedStrap() async -> StrapSelection? {
+        await bleRepository.selectedStrap()
+    }
+
+    /// Remembers and links to a discovered strap; `false` when it is no longer in range.
+    @discardableResult
+    public func selectStrap(_ deviceId: String) async -> Bool {
+        await bleRepository.selectStrap(deviceId)
     }
 
     public func disconnect() async {

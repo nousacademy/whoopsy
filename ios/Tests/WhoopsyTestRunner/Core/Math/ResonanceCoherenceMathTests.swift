@@ -80,5 +80,56 @@ enum ResonanceCoherenceMathTests {
             ResonanceCoherenceMath.peakBand == 0.08...0.12,
             "…and the band counted as *at resonance* is named too, because widening it would let an "
                 + "ordinary resting rhythm qualify (\(ResonanceCoherenceMath.peakBand))")
+        // The session's spoken cues are strings a reader hears rather than a screen draws, so the one
+        // assertion a runner can make is that they exist and are distinct — a phase that spoke the same
+        // words as the other would be a guide with no guide in it.
+        assertTest(
+            SessionVoice.inhaleCue != SessionVoice.exhaleCue
+                && !SessionVoice.tenseSuffix.isEmpty
+                && !SessionVoice.releaseCue.isEmpty
+                && !SessionVoice.restCue.isEmpty
+                && !SessionVoice.finishCue.isEmpty,
+            "The voice has a distinct cue for every phase it speaks (\(SessionVoice.inhaleCue) / "
+                + "\(SessionVoice.exhaleCue) / \(SessionVoice.restCue))")
+
+        assertTest(
+            SessionVoice.enabledKey == "org.whoopsy.sessionVoiceEnabled",
+            "…and one stored preference is the switch for both sessions, so muting one mutes the voice")
+
+        // **Every cue carries the length of the phase it opens**, because the pattern is what the reader
+        // with their eyes closed cannot see: 5-5 and 4-6 are the same words with different holds, so the
+        // number has to be in the sentence rather than only on the ring.
+        assertTest(
+            SessionVoice.breathCue(inhaling: true, seconds: 5) == "Breathe in for 5 seconds"
+                && SessionVoice.breathCue(inhaling: false, seconds: 6)
+                    == "Breathe out, and hum for 6 seconds",
+            "The breath cues state their hold ("
+                + "\(SessionVoice.breathCue(inhaling: true, seconds: 5)) / "
+                + "\(SessionVoice.breathCue(inhaling: false, seconds: 6)))")
+        assertTest(
+            SessionVoice.scanReleaseCue(seconds: 10).contains("10 seconds")
+                && SessionVoice.scanTenseCue(group: "Feet", instruction: "curl", seconds: 5)
+                    .contains("5 seconds"),
+            "…and the body scan's two halves do the same")
+
+        // **The band follows the rate the session is actually breathing at.** Once the cue is spoken
+        // before each hold, a voice-guided cycle is longer than 5-5's ten seconds, so the breathing
+        // settles below 0.1 Hz — and a fixed band would report *less* coherence for a slower, calmer
+        // breath. The same 0.07 Hz trace is compared against both centres: the default band must
+        // reject it, its own band must accept it.
+        let slower = trace(hz: 0.07)
+        let atDefault = ResonanceCoherenceMath.coherence(samples: slower)
+        let atItsOwn = ResonanceCoherenceMath.coherence(samples: slower, targetHz: 0.07)
+        assertTest(
+            (atDefault ?? 1) < 0.1 && (atItsOwn ?? 0) > 0.8,
+            "A 0.07 Hz breath is rejected by the 0.1 Hz band and accepted by one centred on its own "
+                + "rate (default \(atDefault.map { String(format: "%.2f", $0) } ?? "nil"), own "
+                + "\(atItsOwn.map { String(format: "%.2f", $0) } ?? "nil"))")
+
+        assertTest(
+            ResonanceCoherenceMath.peakBand(around: 0.07).contains(0.07)
+                && ResonanceCoherenceMath.fullBand(around: 0.07).lowerBound <= 0.04,
+            "…and the bands are built around the target rather than clipped away from it")
+
     }
 }

@@ -243,6 +243,18 @@ public struct HomeDashboardView: View {
     @State private var isPresentingActivityPicker = false
     @State private var pickedActivityName: String?
 
+    /// The guided receptive session being chosen and then the one running.
+    ///
+    /// **A flag and a value rather than `navigationDestination(item:)`**, on `isPresentingActivityPicker`'s
+    /// reason one paragraph up: the picker's subject is its binding, and an `item:` binding would clear
+    /// it on the way out — taking the value `onChange` has to read with it.
+    @State private var isPresentingReceptiveSessionPicker = false
+    @State private var pickedReceptiveSessionName: String?
+
+    /// The session on screen, or `nil`. Its cases are the two the picker offers; the name it writes is
+    /// the catalogue's own constant.
+    @State private var runningReceptiveSession: ReceptiveSessionKind?
+
     /// One session's detail page, built on demand.
     ///
     /// **A factory rather than three more stored repositories**, and the reason is the shape of the
@@ -389,6 +401,27 @@ public struct HomeDashboardView: View {
                 .navigationDestination(isPresented: $isPresentingActivityPicker) {
                     ActivityPickerView(selection: $pickedActivityName)
                 }
+                .navigationDestination(isPresented: $isPresentingReceptiveSessionPicker) {
+                    ReceptiveSessionPickerView(selection: $pickedReceptiveSessionName)
+                }
+                // The session picker's answer, one turn later — the pop has to land before a cover is
+                // asked for, which is the same hop `startSession(named:)` takes for its push.
+                .onChange(of: pickedReceptiveSessionName) { _, name in
+                    guard let name else { return }
+                    Task { @MainActor in
+                        await Task.yield()
+                        if ActivityName.matches(
+                            name, ReceptiveInactivityCatalog.resonancePacerName) {
+                            runningReceptiveSession = .pacer
+                        } else if ActivityName.matches(
+                            name, ReceptiveInactivityCatalog.coolDownName) {
+                            runningReceptiveSession = .coolDown
+                        } else if ActivityName.matches(
+                            name, ReceptiveInactivityCatalog.srvName) {
+                            runningReceptiveSession = .srv
+                        }
+                    }
+                }
                 // The picker's answer. See `startSession(named:)` for the fork and the one-turn hop.
                 //
                 // **`nil` is ignored**, and that is what lets `presentActivityPicker()` clear the value
@@ -526,9 +559,46 @@ public struct HomeDashboardView: View {
                 day: selectedDate,
                 isSaving: isSavingReceptive,
                 onSave: { Task { await saveReceptiveInactivity() } },
-                onDelete: { Task { await deleteReceptiveInactivity() } },
-                heartRates: { viewModel.heartRateUpdates() },
-                coolDownFacts: { await viewModel.coolDownFacts() })
+                onDelete: { Task { await deleteReceptiveInactivity() } })
+        }
+        // The two guided sessions, on the same cover the sheet used to own — a session is something
+        // the reader is *in*, so it draws over Home rather than stacking another card.
+        .receptiveSessionPresentation(item: $runningReceptiveSession) { kind in
+            switch kind {
+            case .pacer:
+                ResonancePacerView(
+                    heartRates: { viewModel.heartRateUpdates() },
+                    onFinish: { result in
+                        finishReceptiveSession(
+                            name: ReceptiveInactivityCatalog.resonancePacerName,
+                            note: result.summary,
+                            startedAt: result.startedAt)
+                    },
+                    onCancel: { runningReceptiveSession = nil })
+            case .srv:
+                CoordinateSRVView(
+                    heartRates: { viewModel.heartRateUpdates() },
+                    onFinish: { result in
+                        finishReceptiveSession(
+                            name: ReceptiveInactivityCatalog.srvName,
+                            note: result.note,
+                            startedAt: result.startedAt)
+                    },
+                    onCancel: { runningReceptiveSession = nil })
+            case .coolDown:
+                CoolDownView(
+                    heartRates: { viewModel.heartRateUpdates() },
+                    facts: { await viewModel.coolDownFacts() },
+                    onFinish: { result in
+                        var parts = [result.summary]
+                        if !result.dump.isEmpty { parts.append(result.dump) }
+                        finishReceptiveSession(
+                            name: ReceptiveInactivityCatalog.coolDownName,
+                            note: parts.joined(separator: "\n\n"),
+                            startedAt: result.startedAt)
+                    },
+                    onCancel: { runningReceptiveSession = nil })
+            }
         }
         // The hand-added session's sheet, opened from the `+` menu's `ADD ACTIVITY` row. **`item:` and
         // the same read-back binding** as the receptive sheet above, for its stated reason: the draft
@@ -750,6 +820,8 @@ public struct HomeDashboardView: View {
                 presentedAddActivity = AddActivityDraft(on: selectedDate)
             case .startSession:
                 presentActivityPicker()
+            case .startReceptiveSession:
+                presentReceptiveSessionPicker()
             case .addReceptiveInactivity:
                 // An empty draft, so the sheet opens in add mode with nothing to save until a name is
                 // chosen. **The day is not passed here** — the sheet is handed `selectedDate` at
@@ -806,6 +878,41 @@ public struct HomeDashboardView: View {
     private func presentActivityPicker() {
         pickedActivityName = nil
         isPresentingActivityPicker = true
+    }
+
+    /// Opens the two-session picker. The same clear-then-open as `presentActivityPicker()`, and for the
+    /// same reason: the tick must not draw a previous pick before the reader has chosen anything.
+    private func presentReceptiveSessionPicker() {
+        pickedReceptiveSessionName = nil
+        isPresentingReceptiveSessionPicker = true
+    }
+
+    /// Writes the entry a finished session produced — the summary in the note, the opening instant as
+    /// its start — and closes the cover.
+    ///
+    /// **The day is `selectedDate` and the row only exists on today**, because `START RECEPTIVE
+    /// INACTIVITY` is withheld off today the way `START ACTIVITY` is: a session starts now. The entry's
+    /// own `startedAt` is the session's first instant, so the row's time is when the practice began
+    /// rather than when it ended.
+    private func finishReceptiveSession(name: String, note: String, startedAt: Date) {
+        runningReceptiveSession = nil
+        let entry = ReceptiveInactivity(
+            date: selectedDate, name: name, note: note, startedAt: startedAt)
+        Task { @MainActor in
+            _ = await viewModel.saveReceptiveInactivity(entry)
+        }
+    }
+
+    /// The two guided sessions the picker offers.
+    ///
+    /// **A view-local enum rather than a string**, so the cover's switch is exhaustive and a third
+    /// session added to the catalogue's `sessionNames` is a compile error here rather than a pick that
+    /// silently presents nothing.
+    private enum ReceptiveSessionKind: String, Identifiable {
+        case pacer
+        case coolDown
+        case srv
+        var id: String { rawValue }
     }
 
     /// Starts whichever kind of session the picked name means.
@@ -2292,5 +2399,25 @@ private struct ActivityMenuAnchorKey: PreferenceKey {
 
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
         value = value.union(nextValue())
+    }
+}
+
+
+private extension View {
+
+    /// Presents a guided receptive session, by the platform's own full-screen idiom.
+    ///
+    /// **`fullScreenCover` does not exist on macOS**, and Home is built for both — the same constraint
+    /// that keeps `.toolbar(_:for: .tabBar)` out of this file and that gave `MapFullScreenView` its
+    /// sheet fallback. On the Mac a session is a window-sized sheet; on the phone it is the screen.
+    @ViewBuilder
+    func receptiveSessionPresentation<Item: Identifiable, Content: View>(
+        item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content
+    ) -> some View {
+        #if os(iOS)
+        fullScreenCover(item: item, content: content)
+        #else
+        sheet(item: item, content: content)
+        #endif
     }
 }

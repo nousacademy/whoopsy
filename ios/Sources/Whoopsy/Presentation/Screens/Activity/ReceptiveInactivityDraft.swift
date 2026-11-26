@@ -112,6 +112,13 @@ public struct ReceptiveInactivityDraft: Equatable, Identifiable, Sendable {
     /// measured absence. Declared after `startedAt`, mirroring the entity's field order.
     public private(set) var pulseRate: Int?
 
+    /// The point on the column the entry reports, or `nil` for none. Declared after `pulseRate`,
+    /// mirroring the entity's field order.
+    public private(set) var energyPoint: EnergyPoint?
+
+    /// Which way the energy felt like it was moving, or `nil`. See ``energyPoint``.
+    public private(set) var energyDirection: EnergyDirection?
+
     /// The identity of a draft that has no row behind it yet.
     ///
     /// A fresh `UUID` per draft is right here, unlike a static list's `Entry.id`: the sheet is
@@ -133,6 +140,8 @@ public struct ReceptiveInactivityDraft: Equatable, Identifiable, Sendable {
         self.note = nil
         self.startedAt = nil
         self.pulseRate = nil
+        self.energyPoint = nil
+        self.energyDirection = nil
         self.draftID = UUID()
     }
 
@@ -148,6 +157,8 @@ public struct ReceptiveInactivityDraft: Equatable, Identifiable, Sendable {
         self.note = activity.note
         self.startedAt = activity.startedAt
         self.pulseRate = activity.pulseRatePerMinute
+        self.energyPoint = activity.energyPoint
+        self.energyDirection = activity.energyDirection
         self.draftID = activity.id
     }
 
@@ -204,6 +215,22 @@ public struct ReceptiveInactivityDraft: Equatable, Identifiable, Sendable {
         self.pulseRate = min(rate, Int(PulseTiming.maximumRate))
     }
 
+    /// Sets the energy point, **dropping a write that changes nothing**.
+    ///
+    /// A repeat write is the ordinary one here rather than an edge: the chip the owner taps is already
+    /// selected when they tap it again to clear it, so the guard keeps that toggle from marking an
+    /// untouched sheet dirty. `nil` is the clear.
+    public mutating func setEnergyPoint(_ point: EnergyPoint?) {
+        guard point != self.energyPoint else { return }
+        self.energyPoint = point
+    }
+
+    /// Sets the direction, on the same rule as ``setEnergyPoint(_:)``.
+    public mutating func setEnergyDirection(_ direction: EnergyDirection?) {
+        guard direction != self.energyDirection else { return }
+        self.energyDirection = direction
+    }
+
     // MARK: - The day-rebuild
 
     /// The entry this draft describes, filed on `day` — or `nil` when there is no name to file.
@@ -222,7 +249,9 @@ public struct ReceptiveInactivityDraft: Equatable, Identifiable, Sendable {
             name: name,
             note: note,
             startedAt: startedAt.map { Self.instant(of: $0, on: day) },
-            pulseHz: pulseRate.map { Double($0) / 60 }
+            pulseHz: pulseRate.map { Double($0) / 60 },
+            energyPoint: energyPoint,
+            energyDirection: energyDirection
         )
     }
 
@@ -242,6 +271,8 @@ public struct ReceptiveInactivityDraft: Equatable, Identifiable, Sendable {
             || candidate.note != original.note
             || candidate.startedAt != stored
             || candidate.pulseHz != original.pulseHz
+            || candidate.energyPoint != original.energyPoint
+            || candidate.energyDirection != original.energyDirection
     }
 
     /// `time`'s hour and minute, rebuilt onto `day`'s own midnight.

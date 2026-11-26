@@ -26,12 +26,13 @@ enum HomeActivityMenuTests {
         // `brain.head.profile` — an SF Symbol outside this app's `figure.*` vocabulary — while the other
         // two are `plus` and `clock`, which every iOS version this app can run on has had for a decade.
 
-        assertTest(ActivityMenu.entries.count == 3,
-                   "The `+` menu draws three rows (\(ActivityMenu.entries.count) held)")
+        assertTest(ActivityMenu.entries.count == 4,
+                   "The `+` menu draws four rows (\(ActivityMenu.entries.count) held)")
 
         let titles = ActivityMenu.entries.map(\.title)
         assertTest(
-            titles == ["ADD ACTIVITY", "START ACTIVITY", "ADD RECEPTIVE INACTIVITY"],
+            titles == ["ADD ACTIVITY", "START ACTIVITY", "START RECEPTIVE INACTIVITY",
+                       "ADD RECEPTIVE INACTIVITY"],
             "…titled in that order, which is what draws top-to-bottom (\(titles))")
 
         // The third row was **appended** rather than inserted beside `ADD ACTIVITY`, and the assertion
@@ -52,8 +53,18 @@ enum HomeActivityMenuTests {
         let recordingRows = ActivityMenu.entries.filter { $0.action == .startSession }.map(\.title)
         assertTest(
             recordingRows == ["START ACTIVITY"],
-            "…and exactly one of the three starts a recording, which is the assertion that fails if an "
-                + "`ADD` row is given `.startSession` instead of its own case (\(recordingRows))")
+            "…and exactly one of the four starts a workout recording, which is the assertion that fails "
+                + "if a receptive row is given `.startSession` instead of its own case (\(recordingRows))")
+
+        // The receptive start row is a **starting** row and a case of its own: it runs a guided session
+        // rather than a workout, so it must not become a second `.startSession` — and it must not be a
+        // second `ADD` row either, because the day filter treats the two differently.
+        let receptiveStart = ActivityMenu.entries.filter {
+            $0.action == .startReceptiveSession
+        }.map(\.title)
+        assertTest(
+            receptiveStart == ["START RECEPTIVE INACTIVITY"],
+            "…and exactly one row starts a guided receptive session (\(receptiveStart))")
 
         // **Every row names a destination, and this is the assertion that replaced the inert row.**
         // `ADD ACTIVITY` used to carry a `.none` and do nothing at all; the case is gone and there is no
@@ -62,7 +73,8 @@ enum HomeActivityMenuTests {
         // fails here — which is the half of "the menu works" a renderer-less runner can see.
         let actions = ActivityMenu.entries.map(\.action)
         assertTest(
-            actions == [.addActivity, .startSession, .addReceptiveInactivity],
+            actions == [.addActivity, .startSession, .startReceptiveSession,
+                        .addReceptiveInactivity],
             "…and every row names its own destination in order, so `ADD ACTIVITY` opens the add sheet "
                 + "rather than being inert (\(actions))")
 
@@ -92,7 +104,8 @@ enum HomeActivityMenuTests {
 
         let menuTodayTitles = ActivityMenu.entries(on: menuNow, now: menuNow).map(\.title)
         assertTest(
-            menuTodayTitles == ["ADD ACTIVITY", "START ACTIVITY", "ADD RECEPTIVE INACTIVITY"],
+            menuTodayTitles == ["ADD ACTIVITY", "START ACTIVITY", "START RECEPTIVE INACTIVITY",
+                                "ADD RECEPTIVE INACTIVITY"],
             "Today is offered all three rows, so the `+` on the current day is unchanged by this rule "
                 + "(\(menuTodayTitles))")
 
@@ -135,6 +148,16 @@ enum HomeActivityMenuTests {
                 + "one definition of today and the two cannot come to disagree (\(recordingOffered) against "
                 + "\(dayBarAnswer))")
 
+        let receptiveStartOffered = menuDays.map { day in
+            ActivityMenu.entries(on: day, now: menuNow).contains {
+                $0.action == .startReceptiveSession
+            }
+        }
+        assertTest(
+            receptiveStartOffered == [false, true, false],
+            "…and `START RECEPTIVE INACTIVITY` is a starting row, so it is offered on today and on no "
+                + "other day, exactly as `START ACTIVITY` is (\(receptiveStartOffered))")
+
         let menuEveryDayHasRows = menuDays.allSatisfy { !ActivityMenu.entries(on: $0, now: menuNow).isEmpty }
         assertTest(
             menuEveryDayHasRows,
@@ -154,7 +177,8 @@ enum HomeActivityMenuTests {
         let activityRecordingTitles = ActivityMenu
             .entries(on: menuNow, now: menuNow, recording: .activity).map(\.title)
         assertTest(
-            activityRecordingTitles == ["ADD ACTIVITY", "ADD RECEPTIVE INACTIVITY"],
+            activityRecordingTitles == ["ADD ACTIVITY", "START RECEPTIVE INACTIVITY",
+                                        "ADD RECEPTIVE INACTIVITY"],
             "An activity already recording withholds `START ACTIVITY` on today — a second activity cannot "
                 + "be started, and the row that would start one is dropped rather than greyed "
                 + "(\(activityRecordingTitles))")
@@ -173,7 +197,8 @@ enum HomeActivityMenuTests {
         let fastRecordingTitles = ActivityMenu
             .entries(on: menuNow, now: menuNow, recording: .fast).map(\.title)
         assertTest(
-            fastRecordingTitles == ["ADD ACTIVITY", "START ACTIVITY", "ADD RECEPTIVE INACTIVITY"],
+            fastRecordingTitles == ["ADD ACTIVITY", "START ACTIVITY",
+                                    "START RECEPTIVE INACTIVITY", "ADD RECEPTIVE INACTIVITY"],
             "…and a **fast** does not withhold it either, which is the user's own rule: a fast does not "
                 + "block an activity, so 18 hours into one the row is still there and a run can be "
                 + "recorded beside it (\(fastRecordingTitles))")

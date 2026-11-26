@@ -6,13 +6,19 @@ public final class WhoopBLEDeviceRepositoryImpl: WhoopBLEDeviceRepository, @unch
     private let mockBleManager: WhoopMockBLEManager?
     private let isMockMode: Bool
 
-    public init(useMock: Bool = true, strapModelRepository: (any StrapModelRepository)? = nil) {
+    public init(
+        useMock: Bool = true,
+        strapModelRepository: (any StrapModelRepository)? = nil,
+        strapSelectionRepository: (any StrapSelectionRepository)? = nil
+    ) {
         self.isMockMode = useMock
         if useMock {
             self.mockBleManager = WhoopMockBLEManager()
             self.realBleManager = nil
         } else {
-            self.realBleManager = WhoopBLEManager(strapModelRepository: strapModelRepository)
+            self.realBleManager = WhoopBLEManager(
+                strapModelRepository: strapModelRepository,
+                strapSelectionRepository: strapSelectionRepository)
             self.mockBleManager = nil
         }
     }
@@ -22,6 +28,14 @@ public final class WhoopBLEDeviceRepositoryImpl: WhoopBLEDeviceRepository, @unch
             return mockBleManager!.deviceStream
         } else {
             return realBleManager!.deviceStream
+        }
+    }
+
+    public var discoveredStrapsStream: AsyncStream<[WhoopDevice]> {
+        if isMockMode {
+            return mockBleManager!.discoveredStrapsStream
+        } else {
+            return realBleManager!.discoveredStrapsStream
         }
     }
 
@@ -61,11 +75,12 @@ public final class WhoopBLEDeviceRepositoryImpl: WhoopBLEDeviceRepository, @unch
         if isMockMode {
             mockBleManager!.startScanning()
         } else {
-            // Prime the model cache *before* discovery. `didDiscover` is a synchronous CoreBluetooth
-            // callback and cannot await, so a cache loaded any later would leave the first discovery
-            // resolving on the name heuristic alone — and the first discovery is the one that decides
-            // which strap the user is looking at.
+            // Prime both per-strap caches *before* discovery. `didDiscover` is a synchronous
+            // CoreBluetooth callback and cannot await, so a cache loaded any later would leave the
+            // first discovery resolving on the name heuristic alone — and the choice loaded any later
+            // would not be there to stop the first *other* strap from being adopted.
             await realBleManager!.refreshStrapModels()
+            await realBleManager!.refreshStrapSelection()
             realBleManager!.startScanning()
         }
     }
@@ -75,6 +90,41 @@ public final class WhoopBLEDeviceRepositoryImpl: WhoopBLEDeviceRepository, @unch
             mockBleManager!.stopScanning()
         } else {
             realBleManager!.stopScanning()
+        }
+    }
+
+    public func startDiscovery() async {
+        if isMockMode {
+            mockBleManager!.startDiscovery()
+        } else {
+            await realBleManager!.refreshStrapModels()
+            await realBleManager!.refreshStrapSelection()
+            realBleManager!.startDiscovery()
+        }
+    }
+
+    public func stopDiscovery() async {
+        if isMockMode {
+            mockBleManager!.stopDiscovery()
+        } else {
+            realBleManager!.stopDiscovery()
+        }
+    }
+
+    public func selectedStrap() async -> StrapSelection? {
+        if isMockMode {
+            return mockBleManager!.selectedStrap()
+        } else {
+            return await realBleManager!.selectedStrap()
+        }
+    }
+
+    @discardableResult
+    public func selectStrap(_ deviceId: String) async -> Bool {
+        if isMockMode {
+            return mockBleManager!.selectStrap(deviceId)
+        } else {
+            return await realBleManager!.selectStrap(deviceId)
         }
     }
 
@@ -98,6 +148,12 @@ public final class WhoopBLEDeviceRepositoryImpl: WhoopBLEDeviceRepository, @unch
         if isMockMode {
             mockBleManager!.rearmConnection()
         } else {
+            // **A fresh process has an empty in-memory cache**, and a re-arm can reach
+            // `startScanning()` without any earlier scan having primed it. Without these reads the
+            // first scan of a launch would ignore the stored choice and adopt whatever it heard
+            // first — the silent fallback the choice exists to prevent.
+            await realBleManager!.refreshStrapModels()
+            await realBleManager!.refreshStrapSelection()
             realBleManager!.rearmConnection()
         }
     }

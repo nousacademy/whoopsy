@@ -149,6 +149,32 @@ public struct CoolDownView: View {
     @State private var dump = ""
     @State private var facts: CoolDownMath.Facts?
 
+    /// The clock every elapsed figure is measured from — see `ResonancePacerView.clockStartedAt`: it
+    /// moves by the time the scene was away, so a locked phone pauses the session.
+    @State private var clockStartedAt = Date()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pausedAt: Date?
+
+    /// The spoken guidance, on by default — see `SessionVoice`. The cool-down is the session that needs
+    /// it most: the scan asks the reader to work through the body with their eyes closed, and the phone
+    /// cannot be read in that posture at all.
+    @AppStorage(SessionVoice.enabledKey) private var voiceEnabled = true
+    @State private var voice = SessionVoice()
+
+    /// The scan's state: which group, which half of it, how far through the hold, and whether the
+    /// session has moved on to the rest.
+    ///
+    /// **Sequential, like the pacer's breath** — a stage's cue is spoken first and its hold begins when
+    /// the voice stops, so the scan runs longer than `scanSeconds`'s arithmetic and nothing is spoken
+    /// over the countdown a reader is following.
+    @State private var currentGroupIndex = 0
+    @State private var isTensingStage = true
+    @State private var stageProgress: Double = 0
+    @State private var isResting = false
+    @State private var isListening = false
+    /// When the current hold began; moved with `clockStartedAt` on a scene pause.
+    @State private var stageStartedAt: Date?
+
     public init(
         heartRates: (@Sendable () -> AsyncStream<Double>)?,
         facts: (@Sendable () async -> CoolDownMath.Facts)?,
@@ -169,19 +195,50 @@ public struct CoolDownView: View {
             .preferredColorScheme(.dark)
             .task(id: isRunning) { await readHeartRate() }
             .task(id: isRunning) { await tick() }
+            .task(id: isRunning) { await scanStages() }
             .task { await loadFacts() }
-            .onDisappear { isRunning = false }
+            .keepsScreenAwakeDuringSession()
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    if let pausedAt {
+                        let away = Date().timeIntervalSince(pausedAt)
+                        clockStartedAt = clockStartedAt.addingTimeInterval(away)
+                        if let stageStartedAt {
+                            self.stageStartedAt = stageStartedAt.addingTimeInterval(away)
+                        }
+                        self.pausedAt = nil
+                    }
+                } else {
+                    pausedAt = Date()
+                    voice.stop()
+                }
+            }
+            .onDisappear {
+                isRunning = false
+                voice.stop()
+            }
+            .onChange(of: voiceEnabled) { _, isOn in
+                if !isOn { voice.stop() }
+            }
     }
 
     /// Split out for `ResonancePacerView`'s reason: the single expression it replaced was large enough
     /// that the compiler stopped with a diagnostic rather than a reason.
     private var content: some View {
         VStack(spacing: 16) {
-            Text(Self.headline.uppercased())
-                .font(.system(size: 12, weight: .bold))
-                .tracking(1.1)
-                .foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
+            ZStack(alignment: .top) {
+                Text(Self.headline.uppercased())
+                    .font(.system(size: 12, weight: .bold))
+                    .tracking(1.1)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+
+                HStack {
+                    Spacer(minLength: 0)
+                    SessionVoiceToggle()
+                }
+            }
 
             ScrollView {
                 VStack(spacing: 16) {
@@ -289,37 +346,35 @@ public struct CoolDownView: View {
                 .monospacedDigit()
                 .foregroundStyle(Theme.textPrimary)
             Spacer()
-            Text(elapsed < Self.scanSeconds ? "SCAN" : "REST")
+            Text(isResting ? "REST" : "SCAN")
                 .font(.system(size: 11, weight: .bold))
                 .tracking(1.1)
                 .foregroundStyle(Theme.textSecondary)
         }
     }
 
-    /// The stage the reader is on. The scan's clock is the one that advances state, and the rest has no
-    /// stages because the protocol gives none.
+    /// The stage the reader is on. The driver advances it; the rest has no stages because the
+    /// protocol gives none.
     @ViewBuilder
     private var instructionCard: some View {
-        if elapsed < Self.scanSeconds {
-            let group = currentGroup
-            let tensing = tensingNow
+        if !isResting {
+            let group = Self.muscleGroups[
+                min(max(currentGroupIndex, 0), Self.muscleGroups.count - 1)]
             VStack(spacing: 8) {
                 Text(group.name.uppercased())
                     .font(.system(size: 16, weight: .bold))
                     .tracking(1.2)
                     .foregroundStyle(Theme.textPrimary)
-                Text(tensing ? "TENSE" : "RELEASE")
+                Text(isTensingStage ? "TENSE" : "RELEASE")
                     .font(.system(size: 12, weight: .bold))
                     .tracking(1.2)
-                    .foregroundStyle(tensing ? Theme.recoveryYellow : Theme.recoveryGreen)
-                Text(tensing ? group.cue : "let go — completely, and stay still")
+                    .foregroundStyle(isTensingStage ? Theme.recoveryYellow : Theme.recoveryGreen)
+                Text(isTensingStage ? group.cue : "let go — completely, and stay still")
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textSecondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(tensing
-                     ? "\(Int(Self.tenseSeconds - withinGroup)) s"
-                     : "\(Int(Self.releaseSeconds - (withinGroup - Self.tenseSeconds))) s")
+                Text(isListening ? "LISTEN" : "\(stageRemaining) s")
                     .font(.system(size: 20, weight: .semibold))
                     .monospacedDigit()
                     .foregroundStyle(Theme.textPrimary)
@@ -343,18 +398,14 @@ public struct CoolDownView: View {
         }
     }
 
-    private var currentGroup: MuscleGroup {
-        let index = min(
-            Int(elapsed / (Self.tenseSeconds + Self.releaseSeconds)),
-            Self.muscleGroups.count - 1)
-        return Self.muscleGroups[max(index, 0)]
+    /// The hold's length and its remaining whole seconds, for the stage card.
+    private var stageSeconds: TimeInterval {
+        isTensingStage ? Self.tenseSeconds : Self.releaseSeconds
     }
 
-    private var withinGroup: TimeInterval {
-        elapsed.truncatingRemainder(dividingBy: Self.tenseSeconds + Self.releaseSeconds)
+    private var stageRemaining: Int {
+        max(1, Int(ceil(stageSeconds * (1 - stageProgress))))
     }
-
-    private var tensingNow: Bool { withinGroup < Self.tenseSeconds }
 
     // MARK: - The measured half
 
@@ -485,10 +536,9 @@ public struct CoolDownView: View {
 
     private func readHeartRate() async {
         guard isRunning, let heartRates else { return }
-        let started = Date()
         for await beats in heartRates() {
             guard isRunning else { return }
-            let time = Date().timeIntervalSince(started)
+            let time = Date().timeIntervalSince(clockStartedAt)
             samples.append((time, beats))
         }
     }
@@ -503,12 +553,22 @@ public struct CoolDownView: View {
 
     private func start() {
         startedAt = Date()
+        clockStartedAt = startedAt ?? Date()
+        pausedAt = nil
         elapsed = 0
         samples = []
+        currentGroupIndex = 0
+        isTensingStage = true
+        stageProgress = 0
+        isResting = false
+        isListening = false
+        stageStartedAt = nil
         isRunning = true
     }
 
     private func finish(result: Result) {
+        voice.stop()
+        isListening = false
         isRunning = false
         onFinish(result)
     }
@@ -517,17 +577,67 @@ public struct CoolDownView: View {
     /// re-derives the phase from `elapsed`, so a late wake cannot make the scan skip a group.
     private func tick() async {
         guard isRunning else { return }
-        let started = Date()
         while isRunning {
             try? await Task.sleep(nanoseconds: 100_000_000)
             guard isRunning else { return }
-            let now = Date().timeIntervalSince(started)
+            let now = Date().timeIntervalSince(clockStartedAt)
             elapsed = now
+
             if now >= Double(length.rawValue) {
                 finish(result: liveResult)
                 return
             }
         }
+    }
+}
+
+// MARK: - The scan's driver
+
+private extension CoolDownView {
+
+    /// One stage at a time, its cue before its hold — the cool-down's half of `ResonancePacerView.breathe`.
+    ///
+    /// **The cue is awaited and the hold starts when it finishes**, which is the reader's instruction and
+    /// the reason the scan is longer than eight pairs of 5 and 10: the voice is part of the stage rather
+    /// than an announcement over it. The rest begins after the last release, and its cue is spoken once
+    /// without a hold — the rest is the remainder of the session, not a timed stage.
+    func scanStages() async {
+        guard isRunning else { return }
+        for (index, group) in Self.muscleGroups.enumerated() {
+            for tensing in [true, false] {
+                guard isRunning else { return }
+                currentGroupIndex = index
+                isTensingStage = tensing
+                stageProgress = 0
+                let seconds = tensing ? Self.tenseSeconds : Self.releaseSeconds
+
+                if voiceEnabled {
+                    isListening = true
+                    let cue = tensing
+                        ? SessionVoice.scanTenseCue(
+                            group: group.name, instruction: group.cue, seconds: Int(seconds))
+                        : SessionVoice.scanReleaseCue(seconds: Int(seconds))
+                    await voice.speakAndWait(cue)
+                    isListening = false
+                    guard isRunning else { return }
+                }
+
+                stageStartedAt = Date()
+                while isRunning {
+                    guard let origin = stageStartedAt else { break }
+                    let intoHold = Date().timeIntervalSince(origin)
+                    if intoHold >= seconds { break }
+                    stageProgress = min(intoHold / seconds, 1)
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                stageProgress = 1
+
+                if Date().timeIntervalSince(clockStartedAt) >= Double(length.rawValue) { return }
+            }
+        }
+
+        isResting = true
+        if voiceEnabled { voice.speak(SessionVoice.restCue) }
     }
 }
 

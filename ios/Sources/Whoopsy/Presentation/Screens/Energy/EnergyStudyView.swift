@@ -1,11 +1,16 @@
 import SwiftUI
 
-/// The Energy tab: **a study surface, and it reads nothing.**
+/// The Energy page: **a study surface, and it reads nothing.**
 ///
-/// **It holds the map and nothing else, deliberately.** The tab began as today's strain under a new
+/// **It holds the map and nothing else, deliberately.** The page began as today's strain under a new
 /// name and the user corrected that on 2026-10-30: *"its not going to move my stats energy tab is
 /// different study im conducting and should be ignored from app."* So this screen takes no repository,
 /// reads no row and writes none — there is no `StrainViewModel` behind it and no day on it.
+///
+/// **It is now pushed from `MoreView` rather than being the third tab**, on the instruction that
+/// brought the three dots back as the last tab with this page behind it. A pushed page owns no
+/// `NavigationStack` — the standing rule — so the stack and the back control are `MoreView`'s and this
+/// view states only its title.
 ///
 /// **That is the isolation rather than an unfinished page.** A study surface that displayed the app's
 /// own strain beside the diagram would invite the reader to treat the two as one claim; a surface that
@@ -20,25 +25,15 @@ public struct EnergyStudyView: View {
 
 
     public var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    EnergyFlowMapView()
-                }
-                .padding()
+        ScrollView {
+            VStack(spacing: 16) {
+                EnergyFlowMapView()
             }
-            .frame(maxWidth: .infinity)
-            .background(Theme.backgroundDark)
-            .inlineNavigationTitle()
-            .toolbar { ToolbarItem(placement: .principal) { titleLabel } }
+            .padding()
         }
+        .frame(maxWidth: .infinity)
+        .background(Theme.backgroundDark)
+        .navigationTitle("Energy")
         .preferredColorScheme(.dark)
-    }
-
-    private var titleLabel: some View {
-        Text("ENERGY")
-            .font(.system(size: 14, weight: .bold))
-            .tracking(1.2)
-            .foregroundStyle(Theme.textPrimary)
     }
 }

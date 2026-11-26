@@ -33,6 +33,13 @@ public final class GRDBBiometricRepository: BiometricRepository, Sendable {
         return records.map(Self.makeSample)
     }
 
+    /// The narrow interval read — see `BiometricRepository.getRRRuns(from:to:)`.
+    public func getRRRuns(from startDate: Date, to endDate: Date) async throws -> [[Double]] {
+        try await db.getRRSeriesRows(from: startDate, to: endDate)
+            .map(\.rrSeries)
+            .filter { !$0.isEmpty }
+    }
+
     public func getLatestSample() async throws -> BiometricSample? {
         guard let record = try await db.getLatestSample() else { return nil }
         return Self.makeSample(from: record)

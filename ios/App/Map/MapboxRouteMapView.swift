@@ -74,28 +74,30 @@ struct MapboxRouteMapView: View {
 
             // The same two marks the `MapKit` card draws, at the same sizes, for the reason the card's
             // own comment gives: where a route *began* and where it *ended* are different facts, and a
-            // reader who has seen one of these cards should be able to read the other. `MapViewAnnotation`
-            // anchors its content at the coordinate's centre by default, which is where `MapKit`'s
-            // `Annotation` puts it too.
+            // reader who has seen one of these cards should be able to read the other. **The flag marks
+            // the start and the dot the finish**, on the owner's instruction — the reverse of the
+            // reference — so this surface moves with the card rather than keeping the old arrangement.
+            // `MapViewAnnotation` anchors its content at the coordinate's centre by default, which is
+            // where `MapKit`'s `Annotation` puts it too.
             MapViewAnnotation(coordinate: startCoordinate) {
-                Circle()
-                    .fill(Theme.routeLine)
-                    .frame(
-                        width: ActivityRouteMapView.startMarkerSize,
-                        height: ActivityRouteMapView.startMarkerSize)
-                    .overlay(
-                        Circle().strokeBorder(
-                            Theme.routeMarker, lineWidth: ActivityRouteMapView.startMarkerRingWidth))
-            }
-
-            MapViewAnnotation(coordinate: finishCoordinate) {
                 Image(systemName: "flag.checkered")
-                    .font(.system(size: ActivityRouteMapView.finishMarkerSize, weight: .bold))
+                    .font(.system(size: ActivityRouteMapView.flagMarkerSize, weight: .bold))
                     .foregroundStyle(Theme.routeMarker)
                     // The card's own rule, and the same reasoning: a white flag on a pale patch of map is
                     // a flag nobody sees, and one shadow is what makes one ink work over every ground the
                     // style can draw.
                     .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+            }
+
+            MapViewAnnotation(coordinate: finishCoordinate) {
+                Circle()
+                    .fill(Theme.routeLine)
+                    .frame(
+                        width: ActivityRouteMapView.dotMarkerSize,
+                        height: ActivityRouteMapView.dotMarkerSize)
+                    .overlay(
+                        Circle().strokeBorder(
+                            Theme.routeMarker, lineWidth: ActivityRouteMapView.dotMarkerRingWidth))
             }
         }
         .mapStyle(.outdoors)

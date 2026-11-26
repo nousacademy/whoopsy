@@ -222,9 +222,10 @@ public struct ProfileDashboardView: View {
     /// read as this app forgetting one. It is absent because a single day of it is up to 86,400 rows, so
     /// it stays on the phone by default and carries its own control — see `SyncedResource`.
     public nonisolated static let storageResourcesNote = """
-        These are the records SYNC would carry. Biometric samples — the individual heart-rate and \
-        R-R readings — are not among them: a single day of those is tens of thousands of rows, so they \
-        stay on this phone.
+        These are the records SYNC would carry. The figure on each tile is this phone's own storage \
+        for that table and the badge is where a new row is written. Biometric samples — the individual \
+        heart-rate and R-R readings — are reported too but stay on this phone: a single day of those \
+        is tens of thousands of rows, so their tile is always LOCAL and SYNC never sends them.
         """
 
     /// What the pane says on a build with no database behind it.
@@ -1240,14 +1241,25 @@ public struct ProfileDashboardView: View {
     /// could press would imply it could be excluded. The one resource that genuinely can be is the eighth
     /// and it is not drawn — `SyncSettings.uploadsBiometricSamples` is stored and deliberately read by
     /// nothing in this pass, which is why `storageResourcesNote` names it in prose instead.
+    ///
+    /// **Each name is a tile rather than a line, and each tile takes the full width**, on the user's
+    /// instruction — one resource per row. The two-column grid it replaced made the reader scan across
+    /// for a name's size, and `RECEPTIVE INACTIVITIES` set the row's height on its own; a single column
+    /// puts each name, its figure and its badge on one line.
+    ///
+    /// **Every tile carries a size and a destination badge, and no tile carries a chevron.** The grid is
+    /// a report about the database, not a set of links: a chevron on `WORKOUTS` promised a page that does
+    /// not exist, and the two facts a reader actually needs here — how big is this table, and where does
+    /// its next row go — need no tap at all.
     private var syncedResourcesRow: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 10) {
             eyebrow(Self.storageResourcesEyebrow)
 
-            ForEach(SyncedResource.allCases, id: \.self) { resource in
-                Text(resource.rawValue)
-                    .font(.caption)
-                    .foregroundStyle(Theme.textPrimary)
+            VStack(spacing: 10) {
+                ForEach(SyncedResource.allCases, id: \.self) { resource in
+                    resourceTile(resource)
+                }
+                biometricSamplesTile
             }
 
             Text(Self.storageResourcesNote)
@@ -1255,6 +1267,107 @@ public struct ProfileDashboardView: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 4)
+    }
+
+    /// One resource name on its own surface.
+    ///
+    /// **Each tile answers two questions: how many bytes this phone spends on that table, and where the
+    /// next write goes.** The size is the local table's own storage — its b-tree pages plus the indexes
+    /// filed under it, measured by `dbstat` in one pass — read when the pane opens and refreshed after a
+    /// run or a restore. It is not the database's size, which would be a network round trip on a pane
+    /// that opens offline. The badge is `SyncStorageViewModel.destination`, so all seven read the same
+    /// word: the destination is an install-wide switch, and a per-resource badge saying otherwise would
+    /// invent a per-resource setting this app does not have.
+    ///
+    /// **A dash is drawn until the measurement has landed, and it is not a zero.** A failed or
+    /// unfinished read is not an empty table, which is the absence rule every other figure here keeps.
+    private func resourceTile(_ resource: SyncedResource) -> some View {
+        storageTile(
+            title: resource.rawValue,
+            size: resourceSizeText(resource),
+            badge: storageBadge)
+    }
+
+    /// The eighth tile: `biometric_samples`, which is reported beside the seven and never sent.
+    ///
+    /// **Its badge is always `LOCAL`, and that is a fact about the table rather than an exception to
+    /// the rule above.** The other seven follow the install-wide destination; this one has no
+    /// destination to follow — it is the table the app deliberately keeps on the phone — so drawing
+    /// `API` over it when the switch says API would be the pane's one lie. The title is a constant
+    /// rather than a `SyncedResource` member because that enum drives the sync engine and adding a
+    /// case to it would put samples on the wire; see `SyncStorageSizes`.
+    public nonisolated static let biometricSamplesTileTitle = "BIOMETRIC SAMPLES"
+
+    private var biometricSamplesTile: some View {
+        storageTile(
+            title: Self.biometricSamplesTileTitle,
+            size: syncViewModel.biometricSamplesBytes.map(Self.byteSizeText)
+                ?? ActivityFigure.dash,
+            badge: "LOCAL")
+    }
+
+    /// One tile's body — shared so the eighth cannot drift in padding, radius or type from the seven.
+    private func storageTile(title: String, size: String, badge: String) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(2)
+                .minimumScaleFactor(0.8)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 8)
+
+            Text(size)
+                .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .layoutPriority(1)
+
+            Text(badge)
+                .font(.system(size: 8, weight: .bold))
+                .tracking(0.8)
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Capsule().fill(Theme.segmentedTrack))
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 12).fill(Theme.cardBackground))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.cardBorder, lineWidth: 1))
+    }
+
+    /// The tile's figure, or a dash before the measurement has landed.
+    private func resourceSizeText(_ resource: SyncedResource) -> String {
+        guard let bytes = syncViewModel.byteSizes[resource] else { return ActivityFigure.dash }
+        return Self.byteSizeText(bytes)
+    }
+
+    /// Bytes as a size a reader can hold at a glance — `12 KB`, `1.4 MB`.
+    ///
+    /// **Zero is spelled out rather than left to the formatter**, whose file style renders it as
+    /// `Zero KB` — a scale name over a value that has none. A page-less table is genuinely empty, and
+    /// `0 bytes` says that without borrowing a unit it never reached. The formatter is the platform's
+    /// rather than a hand-rolled division: it knows the decimal/file convention and the significant
+    /// digits, and two tiles reading `1.4 MB` and `1.40 MB` side by side is the kind of drift a shared
+    /// call cannot have.
+    public nonisolated static func byteSizeText(_ bytes: Int64) -> String {
+        guard bytes > 0 else { return "0 bytes" }
+        return bytes.formatted(.byteCount(style: .file))
+    }
+
+    /// Where a write lands, in the pane's two words — `API` or `LOCAL`.
+    ///
+    /// Short rather than the destination's full title, because it sits inside a tile beside a figure;
+    /// the destination control above it carries the long spelling and the sentence explaining it.
+    private var storageBadge: String {
+        syncViewModel.destination == .cloud ? "API" : "LOCAL"
     }
 
     /// The one control that moves days, and it no longer carries a verb.

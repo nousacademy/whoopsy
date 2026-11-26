@@ -62,8 +62,17 @@ public struct ReceptiveInactivityRecord: Codable, FetchableRecord, PersistableRe
     /// from the minute column that came first.
     public let pulseHz: Double?
 
+    /// The energy tags, stored as their raw values or NULL when the owner named none. **Local-only**:
+    /// `ReceptiveInactivitySyncRow` reads the entity field by field and deliberately does not carry
+    /// these, so they stay on this phone until the wire has a column for them. See `EnergyPoint`.
+    public let energyPoint: String?
+
+    /// See ``energyPoint`` and `EnergyDirection`.
+    public let energyDirection: String?
+
     public init(
-        id: String, date: Date, name: String, note: String?, startedAt: Date?, pulseHz: Double? = nil
+        id: String, date: Date, name: String, note: String?, startedAt: Date?, pulseHz: Double? = nil,
+        energyPoint: String? = nil, energyDirection: String? = nil
     ) {
         self.id = id
         self.date = date
@@ -71,6 +80,8 @@ public struct ReceptiveInactivityRecord: Codable, FetchableRecord, PersistableRe
         self.note = note
         self.startedAt = startedAt
         self.pulseHz = pulseHz
+        self.energyPoint = energyPoint
+        self.energyDirection = energyDirection
     }
 
     /// Declared because these columns are snake_case while `StrainRecord`'s are camelCase — the
@@ -87,5 +98,7 @@ public struct ReceptiveInactivityRecord: Codable, FetchableRecord, PersistableRe
         case note
         case startedAt = "started_at"
         case pulseHz = "pulse_hz"
+        case energyPoint = "energy_point"
+        case energyDirection = "energy_direction"
     }
 }

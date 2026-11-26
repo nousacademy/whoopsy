@@ -126,7 +126,7 @@ public struct ActivityRouteMapView: View {
     /// The path's width. Wide enough to read over a map's own roads, which are drawn at about a third
     /// of this, and rounded at both ends so a route that doubles back does not draw a mitre.
     ///
-    /// **The four constants from here to `finishMarkerSize` are `public`, and that is the one widening
+    /// **The four constants from here to `flagMarkerSize` are `public`, and that is the one widening
     /// this card's surface seam needed.** The offline surface in `App/Map/` draws the same path over a
     /// different SDK, and a second copy of `4`/`15`/`3`/`19` there would be four numbers nothing in this
     /// package compiles — the drift `Theme` exists to prevent, moved to the one file that cannot be
@@ -135,15 +135,19 @@ public struct ActivityRouteMapView: View {
     /// states one.
     public static let lineWidth: CGFloat = 4
 
-    public static let startMarkerSize: CGFloat = 15
+    /// The dot's diameter. **Named for the mark and not for its end**, because the two are no longer
+    /// the same thing: the flag marks where a route *began* and the dot where it finished, per the
+    /// owner's instruction, and a constant called `startMarkerSize` would have been the dot's size at
+    /// the finish line.
+    public static let dotMarkerSize: CGFloat = 15
 
-    /// The ring around the start dot, in `Theme.routeMarker` — the ink that separates a mark from the
-    /// map under it.
-    public static let startMarkerRingWidth: CGFloat = 3
+    /// The ring around the dot, in `Theme.routeMarker` — the ink that separates a mark from the map
+    /// under it.
+    public static let dotMarkerRingWidth: CGFloat = 3
 
-    /// The finish flag's point size, extracted from the literal it used to be so the offline surface
-    /// draws a flag the same size rather than one that merely looks close.
-    public static let finishMarkerSize: CGFloat = 19
+    /// The flag's point size, extracted from the literal it used to be so the offline surface draws a
+    /// flag the same size rather than one that merely looks close.
+    public static let flagMarkerSize: CGFloat = 19
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -258,29 +262,31 @@ public struct ActivityRouteMapView: View {
                         lineWidth: Self.lineWidth, lineCap: .round, lineJoin: .round))
 
             // Two marks and not a mark at each end of one kind: where a route *began* and where it
-            // *ended* are different facts, and the reference draws them differently — a dot and a
-            // checkered flag — so a reader who has seen one of these cards can read another.
+            // *ended* are different facts, so a reader who has seen one of these cards can read
+            // another. **The flag is the start and the dot the finish**, on the owner's instruction —
+            // the reverse of the reference — so the marks are swapped from the positions those
+            // constants' old names implied.
             // `annotationTitles` is a **`MapContent`** modifier and not a `Map` view one — it is
             // declared on `MapContent` in the `_MapKit_SwiftUI` overlay — so there is no way to
             // apply it once to the whole builder's product and it goes on each annotation. A
             // `MapContent` builder has no `Group` to hang it on either.
             Annotation(Self.startLabel, coordinate: startCoordinate) {
-                Circle()
-                    .fill(Theme.routeLine)
-                    .frame(width: Self.startMarkerSize, height: Self.startMarkerSize)
-                    .overlay(
-                        Circle().strokeBorder(
-                            Theme.routeMarker, lineWidth: Self.startMarkerRingWidth))
-            }
-            .annotationTitles(.hidden)
-
-            Annotation(Self.finishLabel, coordinate: finishCoordinate) {
                 Image(systemName: "flag.checkered")
-                    .font(.system(size: Self.finishMarkerSize, weight: .bold))
+                    .font(.system(size: Self.flagMarkerSize, weight: .bold))
                     .foregroundStyle(Theme.routeMarker)
                     // A white flag on a pale patch of map is a flag nobody sees. The shadow is what
                     // makes one ink work over every kind of ground the style can draw.
                     .shadow(color: .black.opacity(0.55), radius: 2, y: 1)
+            }
+            .annotationTitles(.hidden)
+
+            Annotation(Self.finishLabel, coordinate: finishCoordinate) {
+                Circle()
+                    .fill(Theme.routeLine)
+                    .frame(width: Self.dotMarkerSize, height: Self.dotMarkerSize)
+                    .overlay(
+                        Circle().strokeBorder(
+                            Theme.routeMarker, lineWidth: Self.dotMarkerRingWidth))
             }
             .annotationTitles(.hidden)
         }

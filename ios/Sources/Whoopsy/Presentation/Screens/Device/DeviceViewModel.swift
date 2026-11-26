@@ -14,9 +14,24 @@ import SwiftUI
     /// The connected strap, as the BLE layer currently describes it.
     public private(set) var device: WhoopDevice?
 
+    /// Whether the discovery radio is running. The Device page's list is a session, so this stays
+    /// true until the page goes away or a strap is chosen — it is not a one-shot spinner.
     public var isScanning = false
     public private(set) var status = ""
     public var preferences = AppPreferences()
+
+    /// The straps this discovery session has heard, chosen first, then strongest signal.
+    ///
+    /// **Not the connected strap and not a substitute for `device`.** A row here may be an
+    /// advertisement only; `device` is the link this app actually holds. The two are drawn together
+    /// on the Device page so a reader can see which row is the link.
+    public private(set) var discoveredStraps: [WhoopDevice] = []
+
+    /// The user's choice of strap, or `nil` when they never made one.
+    ///
+    /// Kept beside `discoveredStraps` so the page can draw the chosen strap when it is **not** in
+    /// range: the remembered name is all that is left of a strap that is switched off or elsewhere.
+    public private(set) var selectedStrap: StrapSelection?
 
     /// The instant the strap last delivered something to this app, or `nil` when it never has.
     ///
@@ -52,6 +67,7 @@ import SwiftUI
     private let biometrics: any BiometricRepository
     private var task: Task<Void, Never>?
     private var telemetryTask: Task<Void, Never>?
+    private var discoveryTask: Task<Void, Never>?
 
     public init(
         manage: ManageBLEConnectionUseCase,
@@ -131,12 +147,28 @@ import SwiftUI
 
     public func load() async {
         device = await manage.getCurrentDevice()
+        selectedStrap = await manage.selectedStrap()
         preferences = await preferencesRepository.load()
         // **Ask the strap what it has stored, on every open of this page.** The advertisement a phone
         // shows may be CoreBluetooth's cached name, so it cannot settle whether a rename took; this
         // read is the strap's own answer, and its raw reply lands in `Documents/capture.txt`.
         if isConnected { await manage.requestAdvertisingName() }
         await refreshLastSync()
+
+        // **The discovery list starts before the idempotence guards below, and that placement is
+        // deliberate.** Those guards are about *subscriptions*: a second `load()` must not open a
+        // second `for await` on a multicast stream. A page that was popped and pushed again still
+        // needs a fresh scan, though, so starting the radio cannot sit behind a guard that returns on
+        // the second call.
+        if discoveryTask == nil {
+            discoveryTask = Task { [weak self, manage] in
+                for await straps in manage.discoveredStrapsStream {
+                    guard !Task.isCancelled else { return }
+                    self?.discoveredStraps = straps
+                }
+            }
+        }
+        await startDiscovery()
 
         // **Idempotent, and that guard is a fix rather than tidying.** `.task` fires once per push and
         // this view model is built once in `MainContainerView`, so a second `load()` on the same
@@ -153,6 +185,13 @@ import SwiftUI
             for await item in manage.deviceStream {
                 guard !Task.isCancelled else { return }
                 self?.device = item
+                // **A first-run link records its own choice in the BLE layer**, and this page may
+                // have been open before that happened (`selectedStrap` was read at `load()`). The
+                // connected device is the signal to re-read it, so the row switches from
+                // *available* to *chosen* without the user having to reopen the page.
+                if !item.id.isEmpty, self?.selectedStrap == nil {
+                    self?.selectedStrap = await manage.selectedStrap()
+                }
             }
         }
 
@@ -205,12 +244,6 @@ import SwiftUI
         }
     }
 
-    /// Scans for a strap — which on this app *is* pairing.
-    ///
-    /// There is no discovery list to choose from: `WhoopBLEManager.didDiscover` connects to the first
-    /// matching peripheral immediately, so a "Pair a Device" button and a "Scan" button are the same
-    /// action and there is nothing else this could offer. A device picker in the style of the reference
-    /// would need a discovery stream the BLE layer does not have.
     /// Restarts the strap's firmware and reports what happened, on `syncNow()`'s shape.
     ///
     /// **The link drops when the strap restarts**, and the standing connect re-establishes it — so the
@@ -254,15 +287,99 @@ import SwiftUI
         }
     }
 
+    /// Starts a **fresh discovery session**: clears the list, rescans, and leaves the radio on.
+    ///
+    /// This is the Device page's own scan, not `startScanning()`. That one adopts a strap as soon as
+    /// it hears it and stops — which is the right automatic behavior at launch, and the wrong one
+    /// for a page whose job is to show the alternatives. A session means *what has been heard since
+    /// this scan began*, so tapping the control twice does not accumulate straps from an hour ago.
     public func scan() async {
+        await manage.stopDiscovery()
+        await startDiscovery()
+    }
+
+    private func startDiscovery() async {
         isScanning = true
-        defer { isScanning = false }
-        do {
-            try await manage.startScanning()
-            status = "Scanning for nearby straps…"
-        } catch {
-            status = error.localizedDescription
+        status = "Scanning for nearby straps…"
+        await manage.startDiscovery()
+    }
+
+    /// Stops the radio when the page goes away. The list stays as it was until the next session.
+    public func stopDiscovery() async {
+        await manage.stopDiscovery()
+        isScanning = false
+    }
+
+    /// Chooses a discovered strap and links to it.
+    ///
+    /// The BLE layer answers `false` when the row's strap is no longer in the discovery set — a
+    /// strap that walked away between the scan and the tap. Nothing is remembered in that case, and
+    /// the page says so rather than reporting a connection nothing heard.
+    public func select(_ strap: WhoopDevice) async {
+        let linked = await manage.selectStrap(strap.id)
+        guard linked else {
+            status = "\(strap.name) is no longer in range. Scan again."
+            return
         }
+        selectedStrap = await manage.selectedStrap()
+        isScanning = false
+        await manage.stopDiscovery()
+        status = "Connecting to \(strap.name)…"
+    }
+
+    /// Which mark a discovered row carries.
+    ///
+    /// A pure rule rather than three `if`s in the view: the runner has no renderer, and the
+    /// connected marker outranking the selected one is the part that can be wrong (one strap is both
+    /// at once, and it has to say *connected* rather than merely *chosen*).
+    public enum StrapRowState: Equatable, Sendable {
+        case connected
+        case selected
+        case available
+    }
+
+    public nonisolated static func rowState(
+        strapId: String, selectedId: String?, connectedId: String?
+    ) -> StrapRowState {
+        if strapId == connectedId { return .connected }
+        if strapId == selectedId { return .selected }
+        return .available
+    }
+
+    /// The remembered strap when it is **not** among the discovered ones and not the link this app
+    /// holds, for the absent row.
+    ///
+    /// `nil` when the chosen strap is in range (it is drawn in the list) or when nothing has ever
+    /// been chosen. Keeping the absent strap as a value rather than a `Bool` is what lets the row
+    /// print the name the user will recognise.
+    public var absentSelection: StrapSelection? {
+        Self.absentSelection(
+            selected: selectedStrap,
+            discoveredIds: Set(discoveredStraps.map(\.id)),
+            currentDevice: device)
+    }
+
+    /// The absent-row rule, pure so the two-sided case is testable.
+    ///
+    /// **A connected peripheral stops advertising**, so a discovery session started by reopening the
+    /// Device page never hears the strap its own hero calls CONNECTED. Without the current-device
+    /// check the page drew *Not in range* — and the *“The app keeps scanning”* footer — for the link
+    /// it was describing. The check is for a **held or forming** link (`connecting`, `connected`,
+    /// `syncing`, `error`); a `.disconnected` or `.scanning` current device still answers the row,
+    /// because that is exactly the out-of-range state the row exists for.
+    public nonisolated static func absentSelection(
+        selected: StrapSelection?,
+        discoveredIds: Set<String>,
+        currentDevice: WhoopDevice?
+    ) -> StrapSelection? {
+        guard let selected else { return nil }
+        if discoveredIds.contains(selected.id) { return nil }
+        if let currentDevice, currentDevice.id == selected.id,
+           currentDevice.connectionState != .disconnected,
+           currentDevice.connectionState != .scanning {
+            return nil
+        }
+        return selected
     }
 
     /// Drops the link to the strap, and nothing else.
@@ -270,9 +387,10 @@ import SwiftUI
     /// **It is a disconnect and not a forget**, which is why the page's caption states the limit rather
     /// than repeating the reference's *"This will remove the Bluetooth connection."* — that sentence is
     /// true of the link and would read as true of the pairing. `disconnect()` reaches
-    /// `WhoopBLEManager.cancelPeripheralConnection`, which ends the link and leaves the stored model
-    /// choice — keyed on the peripheral identifier in `UserDefaults` — untouched, and `didDiscover`
-    /// links to the first matching peripheral on the very next scan. There is no forget path in this
+    /// `WhoopBLEManager.cancelPeripheralConnection`, which ends the link and leaves both stored
+    /// choices — the model and the chosen strap, both keyed on the peripheral identifier in
+    /// `UserDefaults` — untouched. The next automatic scan links back to the chosen strap, and the
+    /// Device page's list can be used to pick a different one. There is no forget path in this
     /// codebase to call, so there is nothing else this method could do.
     ///
     /// **The device is deliberately not re-read here.** `cancelPeripheralConnection` is asynchronous:
@@ -283,7 +401,7 @@ import SwiftUI
     /// is the only immediate acknowledgement, and it names the half that actually happened.
     public func unpair() async {
         await manage.disconnect()
-        status = "Bluetooth link dropped. Scanning again will link to this strap."
+        status = "Bluetooth link dropped. The chosen strap is remembered for the next scan."
     }
 
     public func setBroadcast(_ value: Bool) async {

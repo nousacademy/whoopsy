@@ -544,5 +544,95 @@ enum HomeStressMonitorTests {
                 }
             }
         }
+
+        // ---- The live monitor starts on a day with no stored window ----
+        //
+        // The page ticked only when Home's `StressDay` already held a window to anchor on, so the
+        // day the monitor exists for — a fresh one — could never start capturing. The analyzer
+        // anchors its grid on the first sample it reads, and the live half now establishes that same
+        // anchor itself. One tick is driven at a fixed instant, so nothing here depends on the wall
+        // clock being inside the waking window.
+        do {
+            let date = calendar.startOfDay(for: Date(timeIntervalSince1970: 1_800_000_000))
+            guard let waking = StressMath.wakingWindow(on: date, calendar: calendar) else {
+                assertTest(false, "The waking window must exist for the live-monitor fixture")
+                return
+            }
+            // Thirteen five-minute buckets. Each sample carries an R-R interval and a gravity
+            // shell, so the gate's three tests — enough beats, a still wrist, a heart rate — all
+            // pass without a motion record. Twelve buckets become the recent baseline's priors; the
+            // thirteenth is the first window it can score.
+            let bucketCount = 13
+            var samples: [BiometricSample] = []
+            for bucket in 0..<bucketCount {
+                let start = waking.lowerBound
+                    .addingTimeInterval(Double(bucket) * StressMath.windowSeconds)
+                for index in 0..<30 {
+                    samples.append(
+                        BiometricSample(
+                            timestamp: start.addingTimeInterval(Double(index) * 10),
+                            heartRate: 60,
+                            rrIntervalMs: 1_000,
+                            accelerometerX: 1,
+                            accelerometerY: 0,
+                            accelerometerZ: 0))
+                }
+            }
+            let fixedNow = waking.lowerBound.addingTimeInterval(
+                Double(bucketCount) * StressMath.windowSeconds + 30)
+            let monitor = await MainActor.run {
+                StressLiveViewModel(
+                    biometricRepository: OvernightBiometricStore(samples: samples),
+                    motionEpochRepository: FixtureMotionEpochRepository(),
+                    calendar: calendar,
+                    now: { fixedNow })
+            }
+
+            await MainActor.run { monitor.prepare(day: nil, date: date) }
+            await monitor.scoreOnce()
+
+            let scored = await MainActor.run { monitor.windows }
+            assertTest(
+                scored.count == 1,
+                "A day with **no stored window** still scores live: the grid is anchored on the "
+                    + "first sample, and the thirteenth bucket is the first the recent baseline can "
+                    + "score (got \(scored.count) window(s))")
+            assertTest(
+                scored.first?.start == waking.lowerBound.addingTimeInterval(
+                    12 * StressMath.windowSeconds),
+                "…and it is the thirteenth bucket's own start rather than the first — the recent "
+                    + "reference needs twelve priors, which is the model's hour and not a startup "
+                    + "failure (got \(scored.first.map { "\($0.start.timeIntervalSince(waking.lowerBound))" } ?? "nil") s in)")
+            let scope = await MainActor.run { monitor.baselineScope }
+            assertTest(
+                scope == .recent(span: StressMath.recentBaselineSpan),
+                "…scored against the trailing span of the same day, the reference a fresh day has")
+        }
+
+        // ---- What an empty live chart says, and the two inputs it can be missing ----
+        //
+        // A heart rate with no R-R intervals and a heart rate with no motion are different
+        // problems: the first needs the stored history, the second needs the IMU. Both read as "no
+        // stress" on a blank chart, so the page names the one its gate refused.
+        assertTest(
+            StressDetailView.emptyMessage(isTicking: true, awaitingSamples: true, lastRefusal: nil)
+                .contains("Waiting for the strap"),
+            "A live page with no samples says it is waiting for the link rather than reciting a "
+                + "requirement the model no longer has")
+        assertTest(
+            StressDetailView.emptyMessage(
+                isTicking: true, awaitingSamples: false, lastRefusal: .shortOfIntervals)
+                .contains("beat intervals"),
+            "…and a refused window names the missing input: a heart rate with no R-R intervals")
+        assertTest(
+            StressDetailView.emptyMessage(
+                isTicking: true, awaitingSamples: false, lastRefusal: .notResting)
+                .contains("No motion"),
+            "…while a still-window refusal says the motion signal is absent, not that the wrist moved")
+        assertTest(
+            StressDetailView.emptyMessage(isTicking: false, awaitingSamples: false, lastRefusal: nil)
+                .contains("No measured daytime stress"),
+            "A past day with no windows is the one state that is a measurement's absence rather "
+                + "than a wait")
     }
 }

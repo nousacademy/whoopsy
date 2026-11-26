@@ -8,6 +8,14 @@ import Foundation
 /// and is a `Date` everywhere. Here the record's `id` is already a `String` and the wire's is
 /// `ReceptiveInactivityIdSchema`, so the copy is exact and there is no policy to state.
 ///
+/// **The two energy tags are the one pair this file deliberately does not copy from the wire.** They
+/// are local-only columns (`v43`), so the row type has no fields for them and a row arriving from a
+/// sync cannot carry them. **But an upsert must not erase them either**: `save` is INSERT-or-REPLACE,
+/// so the record built from a sync row carries NULLs for both, and writing it as-is would take back a
+/// tag this phone is the only holder of. `preservingLocalFieldsOf` is that guard — the caller passes
+/// the row already on disk, and the two local columns are carried over while every wire field is the
+/// arriving row's. See `docs/GOTCHAS.md`, *"A sync upsert can erase a local-only user field"*.
+///
 /// **Hand-written and not reflective**, on its siblings' argument. The stakes are a little different
 /// here and worth saying: this table is the one the *import* writes through a derived UUIDv5
 /// (`InactivityParser.identifier(date:type:note:)`), so a copy that dropped `note` would not merely
@@ -22,7 +30,8 @@ extension ReceptiveInactivityRecord {
             date: date,
             name: name,
             note: note,
-            startedAt: startedAt
+            startedAt: startedAt,
+            pulseHz: pulseHz
         )
     }
 
@@ -32,13 +41,23 @@ extension ReceptiveInactivityRecord {
     /// this schema's word for *nobody supplied one* and a different answer from an empty string. The
     /// date is left as the mapper handed it over and `LocalDatabaseManager.saveSyncReceptiveInactivityRows`
     /// snaps it again on the way in, for the reason every other writer in this app snaps it there.
-    init(_ row: ReceptiveInactivitySyncRow) {
+    ///
+    /// `existing` is the row already on disk with this id, when there is one. Its two local-only
+    /// energy columns are carried into the replacement; a row the phone has never seen inserts with
+    /// both NULL, which is the honest answer for a sync that cannot carry them.
+    init(
+        _ row: ReceptiveInactivitySyncRow,
+        preservingLocalFieldsOf existing: ReceptiveInactivityRecord? = nil
+    ) {
         self.init(
             id: row.id,
             date: row.date,
             name: row.name,
             note: row.note,
-            startedAt: row.startedAt
+            startedAt: row.startedAt,
+            pulseHz: row.pulseHz,
+            energyPoint: existing?.energyPoint,
+            energyDirection: existing?.energyDirection
         )
     }
 }

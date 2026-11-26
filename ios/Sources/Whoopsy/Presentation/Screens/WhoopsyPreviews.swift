@@ -89,7 +89,8 @@ struct HomeDashboardView_Previews: PreviewProvider {
             syncViewModel: SyncStorageViewModel(
                 engine: container.syncEngine,
                 keyStore: container.syncKeyStore,
-                missingCloudKey: container.missingCloudKey),
+                missingCloudKey: container.missingCloudKey,
+                sizes: container.measureSyncResourceSizesUseCase),
             liveSessionUseCase: container.liveSessionUseCase,
             offlineMaps: container.offlineMaps,
             stressMonitor: StressLiveViewModel(

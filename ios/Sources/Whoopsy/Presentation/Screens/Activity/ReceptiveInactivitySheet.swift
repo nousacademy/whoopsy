@@ -90,30 +90,18 @@ public struct ReceptiveInactivitySheet: View {
     /// Runs the delete. Drawn only in edit mode.
     private let onDelete: () -> Void
 
-    /// Live heart rate, for the two entries whose sheet is a session rather than a form. `nil` when the
-    /// caller has no strap path — both sessions still run, and each says why its panel is blank.
-    private let heartRates: (@Sendable () -> AsyncStream<Double>)?
-
-    /// The night's HRV figures, for the cool-down's index. A closure because reading them is a database
-    /// call, and the session is presented from a closure where no synchronous read can happen.
-    private let coolDownFacts: (@Sendable () async -> CoolDownMath.Facts)?
-
     public init(
         draft: Binding<ReceptiveInactivityDraft>,
         day: Date,
         isSaving: Bool,
         onSave: @escaping () -> Void,
-        onDelete: @escaping () -> Void,
-        heartRates: (@Sendable () -> AsyncStream<Double>)? = nil,
-        coolDownFacts: (@Sendable () async -> CoolDownMath.Facts)? = nil
+        onDelete: @escaping () -> Void
     ) {
         self._draft = draft
         self.day = day
         self.isSaving = isSaving
         self.onSave = onSave
         self.onDelete = onDelete
-        self.heartRates = heartRates
-        self.coolDownFacts = coolDownFacts
 
         // Seeded from the row the sheet was opened on, and **only on the first render of this
         // identity** — which is the whole of what makes it correct here. See this type's comment.
@@ -123,15 +111,6 @@ public struct ReceptiveInactivitySheet: View {
     /// Drives the push into the picker. `@State` rather than a `NavigationLink` because the row is a
     /// plain button — the whole row is the target, not a chevron inside it.
     @State private var isChoosingName = false
-
-    /// The guided session on screen, if any. A `fullScreenCover` rather than a `.sheet`, because a
-    /// session is something the reader is *in* — the sheet beneath it is the form that will store it,
-    /// and the session draws over it rather than stacking another card.
-    ///
-    /// **One `item:` binding rather than two flags.** The two sessions are mutually exclusive by
-    /// construction, and two boolean `fullScreenCover`s on one view would be two presenters that can
-    /// disagree about which is up.
-    @State private var presentedSession: SessionKind?
 
     /// The birthday idiom's middle state: a picker's opening position, held here and **written into no
     /// draft until it is moved**. `nil` means the row is in state 1 or 3.
@@ -153,6 +132,12 @@ public struct ReceptiveInactivitySheet: View {
     /// The two section headings, over the note field and the time row.
     public nonisolated static let noteSectionTitle = "Note"
     public nonisolated static let timeSectionTitle = "Time"
+
+    /// The energy tags' heading and caption. Both optional, and both the owner's own report — see
+    /// `EnergyPoint` for why the vocabulary is closed and why nothing derives from it.
+    public nonisolated static let energySectionTitle = "Energy"
+    public nonisolated static let energyCaption =
+        "Which point you noticed, and which way it moved — both optional."
 
     /// The time row's label, and the string its accessibility labels are built from.
     public nonisolated static let startTimeLabel = "Start Time"
@@ -182,11 +167,13 @@ public struct ReceptiveInactivitySheet: View {
                 VStack(alignment: .leading, spacing: 22) {
                     nameRow
                     noteSection
-                    if isResonancePacer {
-                        pacerSection
-                    } else if isCoolDown {
-                        coolDownSection
-                    } else {
+                    if form != .noteOnly {
+                        energySection
+                    }
+                    switch form {
+                    case .noteOnly:
+                        EmptyView()
+                    case .standard:
                         pulseSection
                     }
                     timeSection
@@ -226,52 +213,6 @@ public struct ReceptiveInactivitySheet: View {
             .safeAreaInset(edge: .bottom) { saveButton }
         }
         .preferredColorScheme(.dark)
-        // Both sessions return a result to this sheet and write nothing themselves: `SAVE` below is the
-        // one writer, so a session the reader abandons is discarded with the draft. The note is
-        // composed here because this is where the field's text lives — the session's summary follows
-        // whatever the reader already typed rather than replacing it.
-        .sessionPresentation(item: $presentedSession) { kind in
-            switch kind {
-            case .pacer:
-                ResonancePacerView(
-                    heartRates: heartRates,
-                    onFinish: { result in
-                        applySession(note: result.summary, startedAt: result.startedAt)
-                        presentedSession = nil
-                    },
-                    onCancel: { presentedSession = nil })
-            case .coolDown:
-                CoolDownView(
-                    heartRates: heartRates,
-                    facts: coolDownFacts,
-                    onFinish: { result in
-                        var parts = [result.summary]
-                        if !result.dump.isEmpty { parts.append(result.dump) }
-                        applySession(
-                            note: parts.joined(separator: "\n\n"),
-                            startedAt: result.startedAt)
-                        presentedSession = nil
-                    },
-                    onCancel: { presentedSession = nil })
-            }
-        }
-    }
-
-    /// Writes a finished session into the draft: the note after whatever was typed, and the start time.
-    ///
-    /// **It appends rather than replaces**, because the note is where the reader's own account lives and
-    /// a session that overwrote it would delete the words the protocol asks them to dump. And it sets
-    /// `startedAt` to the session's own opening instant, which is the honest time for a practice that
-    /// took the last fifteen minutes.
-    private func applySession(note: String, startedAt: Date) {
-        let existing = noteText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let composed = existing.isEmpty ? note : existing + "\n\n" + note
-        noteText = composed
-        draft.setNote(composed)
-        draft.setStart(startedAt)
-        // The middle state's picker position is superseded by a committed value, and leaving it set
-        // would put the row back into its draft state on the next render.
-        startedDraft = nil
     }
 
     // MARK: - Chrome
@@ -405,96 +346,107 @@ public struct ReceptiveInactivitySheet: View {
             })
     }
 
-    /// The one entry whose sheet carries a session instead of a gauge.
+    // MARK: - The energy tags
+
+    /// `ENERGY`, its rule, and the two closed vocabularies an entry can carry.
     ///
-    /// **The headline is the protocol's, and the figure the session produces is the pacer's own** —
-    /// the entry still stores `pulse_hz` from the gauge for every other name, and this name has no
-    /// gauge at all, because a breathing session's result is a coherence share rather than a rate.
-    private var pacerSection: some View {
+    /// **The chips toggle**, and a selected chip tapped again clears it: the tag is optional, so a
+    /// control that could only be set would leave an entry claiming a point its owner never named.
+    /// `setEnergyPoint(nil)` is that clear, and the draft's guard keeps a repeat write from marking an
+    /// untouched sheet dirty.
+    ///
+    /// **Two rows rather than one control**, because the questions are different: *which point* has
+    /// seven answers and needs a grid, *which way* has three and fits a row. They are drawn here and
+    /// not on the Home row — the log is read back on the entry, and a second surface for the same two
+    /// words would be a second place for the vocabulary to drift.
+    private var energySection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel("Session")
+            SectionLabel(Self.energySectionTitle)
 
             Divider()
                 .overlay(Theme.cardBorder)
 
-            Text(ResonancePacerView.headline)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("Ten or fifteen minutes at six breaths a minute — 5-5, or 4-6 for a longer exhale — with "
-                + "a hum on each out-breath. The session writes its length, rate and coherence into this "
-                + "entry's note.")
+            Text(Self.energyCaption)
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Button { presentedSession = .pacer } label: {
-                Text("START SESSION")
-                    .font(.system(size: 13, weight: .bold))
-                    .tracking(1.1)
-                    .foregroundStyle(Theme.backgroundDark)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.textPrimary))
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 88), spacing: 8)],
+                alignment: .leading, spacing: 8
+            ) {
+                ForEach(EnergyPoint.allCases) { point in
+                    energyChip(point.title, isOn: draft.energyPoint == point) {
+                        draft.setEnergyPoint(draft.energyPoint == point ? nil : point)
+                    }
+                }
             }
-            .buttonStyle(.plain)
+
+            HStack(spacing: 8) {
+                ForEach(EnergyDirection.allCases) { direction in
+                    energyChip(direction.title, isOn: draft.energyDirection == direction) {
+                        draft.setEnergyDirection(
+                            draft.energyDirection == direction ? nil : direction)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
         }
     }
 
-    private var isResonancePacer: Bool {
-        ActivityName.matches(draft.name, ReceptiveInactivityCatalog.resonancePacerName)
+    /// One chip. Selected is the inverse of the sheet's own field: a filled light capsule with dark
+    /// lettering, so the sheet has exactly one selected treatment.
+    private func energyChip(
+        _ title: String, isOn: Bool, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.8)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .foregroundStyle(isOn ? Theme.backgroundDark : Theme.textSecondary)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity)
+                .frame(height: 30)
+                .background(
+                    Capsule().fill(isOn ? Theme.textPrimary : Theme.cardBackground))
+                .overlay(
+                    Capsule().strokeBorder(
+                        isOn ? Color.clear : Theme.cardBorder, lineWidth: 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
     }
 
-    /// The second entry whose sheet carries a session instead of a gauge.
+    private var form: Form { Self.form(for: draft.name) }
+
+    /// Which of the two shapes a name's sheet draws.
     ///
-    /// **Its result is the only place this name's figures are stored**, exactly as the pacer's are: the
-    /// entry's note carries the session's summary and the reader's own dump, and `started_at` carries
-    /// when it began. There is no new column, because the protocol's two figures are a decay and an
-    /// index — both statements about one session, read off one entry.
-    private var coolDownSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionLabel("Session")
-
-            Divider()
-                .overlay(Theme.cardBorder)
-
-            Text(CoolDownView.headline)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Text("Ten to twenty minutes: a foot-to-face body scan, then rest. The session reads your "
-                + "heart rate's fall and pairs it with last night's lnRMSSD, and writes the summary and "
-                + "your dump into this entry's note.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Button { presentedSession = .coolDown } label: {
-                Text("START SESSION")
-                    .font(.system(size: 13, weight: .bold))
-                    .tracking(1.1)
-                    .foregroundStyle(Theme.backgroundDark)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 44)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Theme.textPrimary))
-            }
-            .buttonStyle(.plain)
-        }
+    /// **It had four and now has two**, on the user's instruction that the two guided sessions are
+    /// started from the `+` menu's own row rather than entered here — so this sheet no longer draws a
+    /// `SESSION` row at all, and the names that had one are no longer in the picker this sheet pushes.
+    /// What is left is the ordinary form and `Clairaudience`'s note-and-time one.
+    ///
+    /// **A closed enum rather than a boolean**, because the two shapes are exclusive and a name that
+    /// matched both would otherwise be a branch-order accident. It is `public` and `nonisolated` so §14
+    /// can pin the rule without a renderer: the runner has no `body`, and *"clairaudience shows a note
+    /// and a time and nothing else"* is exactly the kind of rule a screenshot of one name cannot check.
+    public enum Form: String, Equatable, Sendable {
+        /// The ordinary form: note, energy tags, the metronome, time.
+        case standard
+        /// A note and an optional time, and nothing else — see `clairaudienceName`.
+        case noteOnly
     }
 
-    private var isCoolDown: Bool {
-        ActivityName.matches(draft.name, ReceptiveInactivityCatalog.coolDownName)
-    }
-
-    /// The two sessions this sheet can run. Its raw value is the identity the `item:` cover uses, and
-    /// there are two cases because there are two names — a session without a name to open it would be a
-    /// screen nothing can reach.
-    private enum SessionKind: String, Identifiable {
-        case pacer
-        case coolDown
-        var id: String { rawValue }
+    /// The shape a name's sheet draws. An unknown or absent name is the standard form, because the
+    /// form is the ordinary one and a name is not a constraint on what may be recorded.
+    public nonisolated static func form(for name: String?) -> Form {
+        ActivityName.matches(name, ReceptiveInactivityCatalog.clairaudienceName)
+            ? .noteOnly
+            : .standard
     }
 
     // MARK: - The pulse section
@@ -731,28 +683,6 @@ extension View {
         textInputAutocapitalization(.sentences)
         #else
         self
-        #endif
-    }
-}
-
-
-private extension View {
-
-    /// The two sessions' presentation, by the platform's own full-screen idiom.
-    ///
-    /// **`fullScreenCover` does not exist on macOS**, and this sheet is compiled into the host build too
-    /// — the same constraint that keeps `.toolbar(_:for: .tabBar)` out of `HomeDashboardView` and that
-    /// gives `MapFullScreenView.mapExpansion` its `sheet` fallback. On the Mac a session is a
-    /// window-sized sheet; on the phone it is the screen, which is what the reader is meant to be
-    /// looking at with their eyes closed.
-    @ViewBuilder
-    func sessionPresentation<Item: Identifiable, Content: View>(
-        item: Binding<Item?>, @ViewBuilder content: @escaping (Item) -> Content
-    ) -> some View {
-        #if os(iOS)
-        fullScreenCover(item: item, content: content)
-        #else
-        sheet(item: item, content: content)
         #endif
     }
 }

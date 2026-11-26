@@ -1278,9 +1278,9 @@ from twenty-one.
 
 | Feature | This app | Verdict |
 | :--- | :--- | :--- |
-| ECG / Heart Screener | none | `[ ]` the command family is unverified and the claim is medical; a capture is the gate, and a single-lead rhythm analysis is a regulated statement this app should not make without one |
+| ECG / Heart Screener | the Heart Screener card reads the newest ECG from Apple Health (an Apple Watch recording) — Apple's own classification and date, no table — and falls back to the strap's beat-interval check (RMSSD, pNN50, irregular share, pauses), labelled as not an ECG | `[x]` for the card's two sources. **The strap's own ECG remains `[ ]`**: the MG's command family is unverified, the drain banks no ECG layout, and the reference's classifier bytes have no established meaning — a capture is still the gate for that half |
 | Irregular-rhythm notifications | none | `[ ]` same gate, plus continuous monitoring this app's record set does not carry |
-| Blood Pressure Insights | none | `[—]` **not coverable.** WHOOP estimates it server-side from overnight PPG and calibrates against a cuff; this app has no PPG waveform, no model, and no calibration input. A local estimate would be a fabricated number of exactly the kind `docs/TODO.md` §1's "decisions" exist to prevent |
+| Blood Pressure Insights | the owner's own cuff readings (`blood_pressure_readings`, `v44`) plus a three-morning personal calibration: once three mornings have paired with a measured `recoveries` row, the Health tab draws this app's `(EST.)` estimate from the overnight resting rate, with its literature-anchored ±10/6 band, a 30-day staleness rule and an entry sheet that is also the correction | `[x]` for the measured readings and the calibrated estimate — the card says `(EST.)` and never prints a band word. **WHOOP's own number remains out of reach**: it is a server-side PPG + mechanical-perturbation estimate this app cannot read, and `docs/ALGORITHMS.md` §11 records the substitute rather than an equivalence |
 | Advanced Labs (60–70 biomarkers) | none | `[—]` an external lab service |
 
 ### Platform
@@ -1377,10 +1377,11 @@ does for Strain.
    unused; this would be the app's own table.
 5. **Sleep Planner** and **Strain Target** — models over rows that already exist.
 6. **Healthspan**, **cycle insights**, **muscular load** — new maths, each with its own provenance.
-7. **ECG, haptics and live SpO2** — all three sit behind the same gate: a capture from the owner's own
-   MG. None of them may be implemented from a spec alone. **Skin temperature has its probe already**
-   (`SkinTemperatureCandidateProbe`, two candidate offsets, one night to settle which) — its card is
-   one line of decoder after that.
+7. **ECG, haptics and live SpO2** — the Heart Screener card is populated from Apple Health's ECG and
+   the strap's beat-interval check, but the strap's own ECG still sits behind the capture gate along
+   with haptics and live SpO2. None of the three may be implemented from a spec alone. **Skin
+   temperature has its probe already** (`SkinTemperatureCandidateProbe`, two candidate offsets, one
+   night to settle which) — its card is one line of decoder after that.
 
 ### Sources
 

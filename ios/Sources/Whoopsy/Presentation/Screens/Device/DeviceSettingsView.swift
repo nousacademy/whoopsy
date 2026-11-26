@@ -41,9 +41,9 @@ import SwiftUI
 ///
 /// The reference's ADVANCED tab is a row of labelled marks over a pair of full-width cards, and that
 /// is the arrangement here: **`DEVICE ID`, `FIRMWARE` and `SIGNAL`** as one row of glyph-and-label
-/// facts, then **`PAIR A DEVICE`** and **`UNPAIR DEVICE`** as two cards with a caption each. The
-/// pairing control **moved down from STATUS**, which is the reference's own placement — and it moved
-/// rather than being copied, so there is still one definition of it and one place the reader can be.
+/// facts, then **`UNPAIR DEVICE`** as a card with its caption. **`PAIR A DEVICE` is gone**, because
+/// scanning is no longer pairing: STATUS owns a discovery list, and a tap on one of its rows is what
+/// chooses the strap. A second scan control here would be a second door to that list.
 ///
 /// **The row carries three facts where the reference carries two**, and `SIGNAL` is the addition. All
 /// three now have a producer — the identifier at discovery, firmware from the strap's Device
@@ -173,24 +173,23 @@ public struct DeviceSettingsView: View {
     /// own — *"Tap 'Pair a Device' … to continue."* — and it names the button because that is the only
     /// thing the reader can do from here.
     ///
-    /// **Two arms say `on the ADVANCED tab` where the reference says `below`, and that is the pairing
-    /// control's move rather than a rewording.** `PAIR A DEVICE` sits on STATUS in the reference and on
-    /// ADVANCED here — the reference's own second tab's placement — so a sentence pointing *below* the
-    /// caption would point at a `SYNC HISTORY` button and nothing else. The words name the tab because
-    /// the tab is where the button is, and both arms still name the button, which is the half §14
-    /// asserts.
+    /// **Two arms say `on the STATUS tab` and name `Scan`.** The control those sentences point at is
+    /// the discovery list's scan, which is the row immediately below the caption rather than a
+    /// separate `PAIR A DEVICE` card; naming the tab and the control is what keeps the sentence
+    /// actionable after the list replaced that card. Both arms still name the control, which is the
+    /// half §14 asserts.
     public nonisolated static func hero(for state: WhoopConnectionState) -> Hero {
         switch state {
         case .disconnected:
             return Hero(
                 lead: "NOT CONNECTED TO",
                 stateWord: "STRAP DISCONNECTED",
-                sentence: "Tap 'Pair a Device' on the ADVANCED tab to continue.")
+                sentence: "Tap 'Scan' on the STATUS tab to look for straps.")
         case .scanning:
             return Hero(
                 lead: "NOT CONNECTED TO",
                 stateWord: "SEARCHING FOR STRAP",
-                sentence: "Keep the strap nearby and awake. A scan links to the first strap this app hears.")
+                sentence: "Keep the strap nearby and awake. The list shows every strap this app hears.")
         case .connecting:
             return Hero(
                 lead: "NOT CONNECTED TO",
@@ -210,7 +209,7 @@ public struct DeviceSettingsView: View {
             return Hero(
                 lead: "NOT CONNECTED TO",
                 stateWord: "STRAP ERROR",
-                sentence: "The link dropped unexpectedly. Tap 'Pair a Device' on the ADVANCED tab to try again.")
+                sentence: "The link dropped unexpectedly. Tap 'Scan' on the STATUS tab to try again.")
         }
     }
 
@@ -409,6 +408,7 @@ public struct DeviceSettingsView: View {
         .navigationTitle("Device Settings")
         .inlineNavigationTitle()
         .task { await viewModel.load() }
+        .onDisappear { Task { await viewModel.stopDiscovery() } }
         .preferredColorScheme(.dark)
     }
 
@@ -484,9 +484,9 @@ public struct DeviceSettingsView: View {
     /// control draws a filled trough that claims a slot in the layout; the reference's tabs are two
     /// words on the page's own background with a rule under the selected one, which is a lighter
     /// thing — and it is the whole reason the state block below them can sit directly on the page
-    /// instead of inside another card. The model `Picker` further down is untouched and still the
-    /// platform's styling, for its own stated reason: three options in a `Form` row is what that
-    /// control is for.
+    /// instead of inside another card. The strap list below is the page's one other list-like
+    /// control, and it is rows rather than a `Picker` because its options are discovered rather
+    /// than known: a strap appears on the list when the radio hears it, not from a fixed set.
     ///
     /// **The rule is drawn on both tabs and filled on one**, so the row's height does not change by a
     /// pixel when the selection moves — a cleared rectangle and a coloured one are the same height,
@@ -530,12 +530,13 @@ public struct DeviceSettingsView: View {
     /// reachable information: the state is on the caption in larger type, and the battery gate survives
     /// as `batteryText(for:)` and is still what Home's badge reads.
     ///
-    /// **`PAIR A DEVICE` moved to ADVANCED rather than being deleted**, which is the reference's own
-    /// placement for it, and it moved rather than being copied — there is one definition of that control
-    /// and one place the reader can find it.
+    /// **`PAIR A DEVICE` was replaced by the strap list, not moved.** A scan now exists to fill a
+    /// list the reader chooses from, so the button and the list are one control; deleting the card
+    /// rather than keeping it beside the list leaves one door to discovery rather than two.
     @ViewBuilder
     private var statusSections: some View {
         captionSection
+        strapsInRangeSection
 
         // **The page's one live measurement.** Everything else here describes the link or reports a
         // past action; this is the strap's current pulse, and it is the surface that shows the two
@@ -650,69 +651,161 @@ public struct DeviceSettingsView: View {
         .accessibilityHidden(true)
     }
 
-    /// The strap's own card, led by the strap's own mark.
+    // MARK: - Straps in range
+
+    /// The straps this discovery session has heard, and the one the app is using.
     ///
-    /// **It is a card rather than a `Form` row, which is the reference's own weight.** The reference
-    /// gives this control the whole width and a raised surface, and the reason is that on this page it is
-    /// genuinely the thing to do — every other row reads a state. `glassCard` is the app's one card
-    /// treatment, so this reuses it rather than introducing a surface of its own; `Theme.actionTint`
-    /// would have made it a link rather than a panel, and it is documented as the tint of a *menu row*.
-    ///
-    /// **The mark is `StrapGlyph` badged with a plus, and this replaces `dot.radiowaves.left.and.right`
-    /// on the reference's own authority.** The comment here used to argue the opposite — *"the capsule
-    /// above already means the strap; a second capsule here would say this button is a strap"* — and that
-    /// reasoning was about the two marks sharing one screen. They no longer do: `PAIR A DEVICE` sits on
-    /// ADVANCED now and the connector sits on STATUS, so the button has to say *strap* on its own rather
-    /// than borrow the row above it. The plus is the reference's own vocabulary for the pairing control,
-    /// and it is the same badged capsule the connector draws, so the two say one thing one way.
-    ///
-    /// **It is disabled while a scan is running and its words say so**, because a second press would
-    /// otherwise start a second scan against a strap the first one is already linking to.
-    private var pairSection: some View {
+    /// **A list rather than a `Picker`, because a strap is not a value the phone knows in advance.**
+    /// The rows are the session's advertisements — name, resolved model, and the signal they were
+    /// first heard at — and the mark on the right distinguishes the link from the choice. The chosen
+    /// strap is drawn even when it is not in range, from the name `UserDefaults` remembered, which is
+    /// what stops a strap that is merely switched off from looking like a forgotten one.
+    @ViewBuilder
+    private var strapsInRangeSection: some View {
         Section {
+            ForEach(viewModel.discoveredStraps) { strap in
+                strapRow(strap)
+            }
+            if let absent = viewModel.absentSelection {
+                absentStrapRow(absent)
+            }
+            if viewModel.discoveredStraps.isEmpty, viewModel.absentSelection == nil {
+                Text(viewModel.isScanning ? "Looking for straps…" : "No straps heard yet.")
+                    .font(.footnote)
+                    .foregroundStyle(Theme.textSecondary)
+            }
             Button {
                 Task { await viewModel.scan() }
             } label: {
-                HStack(spacing: 10) {
-                    StrapGlyph(size: 20, surface: Theme.cardBackground) {
-                        StrapBadge(sign: "plus", surface: Theme.cardBackground)
-                    }
-                    Text(viewModel.isScanning ? "SCANNING…" : "PAIR A DEVICE")
-                        .font(.subheadline.weight(.bold))
-                        .tracking(0.7)
-                    Spacer(minLength: 0)
-                }
-                .foregroundStyle(Theme.textPrimary)
-                .opacity(viewModel.isScanning ? 0.55 : 1)
-                .frame(maxWidth: .infinity)
-                .glassCard(cornerRadius: 14, padding: 16)
+                Text(viewModel.isScanning ? "SCAN AGAIN" : "SCAN")
+                    .font(.footnote.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+                    .foregroundStyle(Theme.actionTint)
             }
-            .buttonStyle(.plain)
-            .disabled(viewModel.isScanning)
-            .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+            .accessibilityHint("Restarts the discovery session")
+        } header: {
+            Text("STRAPS IN RANGE")
+                .font(.caption2.weight(.semibold))
+                .tracking(0.9)
+                .foregroundStyle(Theme.textMuted)
         } footer: {
-            // **The control says what pairing means here**, because it is not the usual thing. There is
-            // no discovery list to choose from: `WhoopBLEManager.didDiscover` connects to the first
-            // matching peripheral immediately, so a scan *is* the pairing rather than a step before it.
-            //
-            // The second sentence is the reference's *"This will replace any existing WHOOP pairings"*
-            // restated as the fact this app can support: this app links to one strap at a time, so
-            // pairing another does replace the current link — but it does so by connecting, not by
-            // removing anything from a list, because there is no list. The reference's sentence is about
-            // an account this app does not have.
-            Text("Pairing scans for a nearby strap and links to the first one it hears. There is no list to choose from, and the app links to one strap at a time — pairing another replaces the current link.")
+            Text(strapsFooter)
         }
+    }
+
+    /// One discovered strap. The whole row is the control, as `ActivityPickerRow`'s is.
+    private func strapRow(_ strap: WhoopDevice) -> some View {
+        let state = DeviceViewModel.rowState(
+            strapId: strap.id,
+            selectedId: viewModel.selectedStrap?.id,
+            connectedId: viewModel.hasDevice ? viewModel.device?.id : nil)
+        return Button {
+            Task { await viewModel.select(strap) }
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: StrapMark.symbol)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: ActivityGlyph.listGutter, alignment: .leading)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(strap.name)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                    Text(strap.hardwareGeneration.displayName)
+                        .font(.caption2)
+                        .foregroundStyle(Theme.textMuted)
+                }
+                Spacer(minLength: 8)
+                if let rssi = strap.signalStrengthRssi {
+                    Text("\(rssi) dBm")
+                        .font(.caption2)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.textMuted)
+                }
+                strapStateMark(state)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(
+            "\(strap.name), \(strap.hardwareGeneration.displayName), \(strapAccessibilityState(state))")
+    }
+
+    /// The chosen strap when the session has not heard it.
+    ///
+    /// **A row with no signal and no model, because neither was measured.** The stored name is the
+    /// only fact there is; drawing a dash for the RSSI and *not in range* for the model is the honest
+    /// rendering of a strap that is simply elsewhere.
+    private func absentStrapRow(_ selection: StrapSelection) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: StrapMark.symbol)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Theme.textMuted)
+                .frame(width: ActivityGlyph.listGutter, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(selection.name)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                Text("Not in range")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.textMuted)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "questionmark.circle")
+                .foregroundStyle(Theme.textMuted)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(selection.name), chosen strap, not in range")
+    }
+
+    @ViewBuilder
+    private func strapStateMark(_ state: DeviceViewModel.StrapRowState) -> some View {
+        switch state {
+        case .connected:
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(Theme.recoveryGreen)
+        case .selected:
+            Image(systemName: "checkmark")
+                .foregroundStyle(Theme.actionTint)
+        case .available:
+            Image(systemName: "circle")
+                .foregroundStyle(Theme.textMuted)
+                .opacity(0.5)
+        }
+    }
+
+    private func strapAccessibilityState(_ state: DeviceViewModel.StrapRowState) -> String {
+        switch state {
+        case .connected: return "connected"
+        case .selected: return "chosen"
+        case .available: return "not connected"
+        }
+    }
+
+    /// The one sentence under the list. State-dependent, because an empty scan and an absent
+    /// chosen strap need different words and only one of them is a problem.
+    private var strapsFooter: String {
+        if let absent = viewModel.absentSelection {
+            return "Your chosen strap \(absent.name) is not in range. The app keeps scanning for it and will not connect to another strap automatically. Tap another strap to choose it instead."
+        }
+        if viewModel.discoveredStraps.isEmpty {
+            return viewModel.isScanning
+                ? "Looking for straps. Keep the strap nearby and awake."
+                : "No straps heard yet. Bring the strap close and scan again."
+        }
+        return "Tap a strap to link to it. One strap at a time — choosing another replaces the link."
     }
 
     /// Drops the Bluetooth link, and says plainly that it is not a forget.
     ///
     /// **The reference's caption promises a removal this app cannot perform, so the caption here states
     /// what the button does instead.** There is no forget path anywhere in this codebase:
-    /// `WhoopBLEManager.didDiscover` links to the first matching peripheral and the stored model choice
-    /// is keyed on the peripheral identifier, which nothing clears — so the very next scan re-links to
-    /// the same strap. *"This will remove the Bluetooth connection"* is true of the link and would read
-    /// as true of the pairing, which is the half a reader would take away.
+    /// `WhoopBLEManager` links back to the chosen strap and both stored choices — the model and the
+    /// chosen strap, keyed on the peripheral identifier — are cleared by nothing. *"This will remove
+    /// the Bluetooth connection"* is true of the link and would read as true of the pairing, which is
+    /// the half a reader would take away.
     ///
     /// **It is dimmed and disabled exactly when there is no link**, which is both the honest gate and the
     /// reference's own drawing: the reference's screen is in the not-connected state and its unpair card
@@ -886,7 +979,6 @@ public struct DeviceSettingsView: View {
     private var advancedSections: some View {
         deviceFactsSection
 
-        pairSection
         unpairSection
         rebootSection
         persistentRecordingSection
@@ -1037,11 +1129,11 @@ public struct DeviceSettingsView: View {
 
 /// The disc that badges the strap's mark, carrying the sign for what can be done with it.
 ///
-/// **One definition for three readers** — the STATUS tab's connector, `PAIR A DEVICE` and
-/// `UNPAIR DEVICE` — so the three cannot come to draw the pairing sign at three sizes. The sign and the
-/// surface are the parameters and the geometry is not: every caller draws one disc at one size, because
-/// the three marks are one idea (*this is the strap, and here is what can be done about it*) at two
-/// scales, and a per-caller size is where they would drift apart.
+/// **One definition for its readers** — the STATUS tab's connector and `UNPAIR DEVICE` — so they
+/// cannot come to draw the pairing sign at two sizes. The sign and the surface are the parameters
+/// and the geometry is not: every caller draws one disc at one size, because the marks are one idea
+/// (*this is the strap, and here is what can be done about it*), and a per-caller size is where they
+/// would drift apart.
 ///
 /// It is a **non-generic** type with its own `static let`s for `StrapGlyph`'s reason in reverse: a
 /// generic type cannot hold a static stored property, so the sizes live here rather than on `StrapMark`,

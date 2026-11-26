@@ -180,5 +180,9 @@ enum ActivityDetailTests {
         try await AddActivityDraftTests.run()
         try await ActivityOverflowAndDeleteTests.run()
         try await ActivityRouteAndOfflineMapTests.run()
+        // The distance fix's two halves: the fitted path length, and the capture gate that keeps a
+        // standing phone's jitter out of the route at all.
+        try await RouteDistanceTests.run()
+        try await RouteFixGateTests.run()
     }
 }

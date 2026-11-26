@@ -1120,6 +1120,37 @@ public actor LocalDatabaseManager {
                 """)
         }
 
+        // The two energy tags a receptive entry can carry: which of the column's seven points the owner
+        // noticed, and which way it felt like it was moving. **NULL for an entry that names neither**,
+        // which is every row written before this migration and the ordinary case after it — an entry
+        // is complete without them.
+        //
+        // **Local-only, deliberately.** The sync row reads the entity field by field, so these stay on
+        // this phone until the Worker's DTO and D1 table grow two columns; that is a contract change
+        // with its own gate, not something this migration can carry.
+        migrator.registerMigration("v43_receptive_inactivity_energy_tags") { db in
+            try Self.addMissingColumns(
+                to: ReceptiveInactivityRecord.databaseTableName,
+                columns: [("energy_point", .text), ("energy_direction", .text)],
+                in: db)
+        }
+
+        // The owner's own cuff readings — the only measured input the Health tab's Blood Pressure
+        // Insights estimate has. **Not a scored figure and not a day-keyed row**: the estimate is
+        // fitted from these rows on every read, so a corrected reading corrects the estimate with no
+        // repair pass, and `measured_at` is not snapped because the morning key is derived by
+        // `BloodPressureEstimateUseCase` rather than stored.
+        migrator.registerMigration("v44_blood_pressure_readings") { db in
+            try db.create(table: BloodPressureReadingRecord.databaseTableName, ifNotExists: true) { t in
+                t.primaryKey("id", .text)
+                t.column("measured_at", .datetime).notNull().indexed()
+                t.column("systolic", .integer).notNull()
+                t.column("diastolic", .integer).notNull()
+                t.column("pulse", .integer)
+                t.column("source", .text).notNull()
+            }
+        }
+
         try migrator.migrate(queue)
     }
 
@@ -1563,6 +1594,39 @@ public actor LocalDatabaseManager {
         }
     }
 
+    /// Saves a cuff reading, INSERT-or-UPDATE by `id`.
+    ///
+    /// **No day snap**, deliberately: a reading's instant is its own and the morning key is derived
+    /// on read (`BloodPressureEstimateUseCase`), so this table is not one of the day-keyed writes the
+    /// snap rule protects.
+    public func saveBloodPressureReading(_ record: BloodPressureReadingRecord) throws {
+        try dbQueue.write { db in
+            try record.save(db)
+        }
+    }
+
+    /// The cuff readings between two instants, earliest first. The estimate reads the whole table
+    /// (`.distantPast` to `.distantFuture`); the window is a parameter so a future screen can ask
+    /// about a span without a second query.
+    public nonisolated func getBloodPressureReadings(
+        from start: Date, to end: Date
+    ) async throws -> [BloodPressureReadingRecord] {
+        try await dbQueue.read { db in
+            try BloodPressureReadingRecord
+                .filter(Column("measured_at") >= start && Column("measured_at") <= end)
+                .order(Column("measured_at").asc)
+                .fetchAll(db)
+        }
+    }
+
+    /// Removes one reading. The entry sheet calls this to fix a mistyped calibration; the day purge
+    /// deliberately leaves the table alone (see `purgeMeasuredDays`).
+    public func deleteBloodPressureReading(id: String) throws {
+        _ = try dbQueue.write { db in
+            try BloodPressureReadingRecord.deleteOne(db, key: id)
+        }
+    }
+
     /// See `saveRecovery` for why the date is snapped — and note that this one snaps onto the day the
     /// **caller** supplied rather than onto anything derived from `startedAt`.
     ///
@@ -1812,10 +1876,26 @@ public actor LocalDatabaseManager {
         }
     }
 
+    /// The two interval columns and the timestamp in a window, oldest first.
+    ///
+    /// **A narrow read for the Heart Screener's fallback**, which needs the beats and nothing else.
+    /// Selecting three columns instead of every channel is what keeps a night's read from rebuilding
+    /// ~28,800 full sample rows for four interval statistics. Ordered by timestamp and then `id`, for
+    /// `getSamples`' tie-break reason.
+    public nonisolated func getRRSeriesRows(
+        from startDate: Date, to endDate: Date
+    ) async throws -> [RRSeriesRow] {
+        try await dbQueue.read { db in
+            try RRSeriesRow
+                .filter(Column("timestamp") >= startDate && Column("timestamp") <= endDate)
+                .order(Column("timestamp").asc, Column("id").asc)
+                .fetchAll(db)
+        }
+    }
+
     /// The newest sample, by the same ordering as ``getSamples(from:to:)`` so the two agree about
     /// which row is "latest" when several share the newest timestamp.
-    public nonisolated func getLatestSample() async throws -> BiometricSampleRecord? {
-        try await dbQueue.read { db in
+    public nonisolated func getLatestSample() async throws -> BiometricSampleRecord? {        try await dbQueue.read { db in
             try BiometricSampleRecord
                 .order(Column("timestamp").desc, Column("id").desc)
                 .fetchOne(db)
@@ -1864,9 +1944,11 @@ public actor LocalDatabaseManager {
     /// **One transaction, all or nothing.** A purge that stopped halfway would leave a day holding
     /// steps but no recovery, which is a state no writer produces and no reader expects.
     ///
-    /// **Three tables are deliberately untouched.** `workouts` and `receptive_inactivities` hold
+    /// **Four tables are deliberately untouched.** `workouts` and `receptive_inactivities` hold
     /// sessions and notes the owner recorded rather than measurements a model produced, so a
-    /// calibration era does not make them wrong; `user_profiles` is not dated at all. That is the
+    /// calibration era does not make them wrong; `blood_pressure_readings` is the owner's own cuff
+    /// measurement and the blood-pressure estimate's calibration input, which exists nowhere else and
+    /// cannot be re-derived from a sample window; `user_profiles` is not dated at all. That is the
     /// scope the owner set for this operation, and it is the reason the tally has no field for them.
     ///
     /// The day bounds are snapped here as they are on every day-keyed write. The sample bound is
@@ -2130,17 +2212,90 @@ public actor LocalDatabaseManager {
         }
     }
 
+    /// The bytes each reported table occupies, for the `STORAGE` pane's tiles.
+    ///
+    /// **The figure is SQLite's own page accounting, not an estimate.** `dbstat` reports each b-tree
+    /// page SQLite has allocated; summed by the table the page belongs to, it is the storage the
+    /// resource actually costs — including the indexes filed under that table (`workouts_on_date` is
+    /// tens of kilobytes beside a table of the same order, and leaving indexes out would report a
+    /// number nothing on disk matches). One pass over `dbstat` joined to `sqlite_master` gives every
+    /// table's total in one query, which is what keeps this cheap on a phone whose
+    /// `biometric_samples` table is hundreds of thousands of rows — that table is never read, only
+    /// its pages counted.
+    ///
+    /// **The table each resource lives in is not `resourceName`**, which is the Worker's word: this
+    /// phone's tables are `user_profiles`, `receptive_inactivities`, `recoveries`, `sleeps`,
+    /// `stepCounts`, `strains` and `workouts`, and the switch below is the one place that mapping is
+    /// written down for a reader. Three of the seven differ from the wire's spelling, so deriving a
+    /// table name from the resource would be wrong for exactly those three.
+    ///
+    /// **A size is the table's own pages and not its children's.** `workouts` measures sessions; the
+    /// route points and splits filed under them are `workout_route_points` and `workout_splits`, and a
+    /// tile that folded them in would report storage that is not the table named on it.
+    /// `biometricSamples` is not a case of `SyncedResource` at all, so the largest table on this phone
+    /// is deliberately not measured here — see the pane's note.
+    ///
+    /// One caveat about `dbstat`: it is compiled into Apple's SQLite and into the runner's, and a build
+    /// without it throws on the query rather than answering zero — the pane then draws its dash, which
+    /// is the honest rendering of a measurement that did not happen.
+    public nonisolated func storageByteSizes() async throws -> SyncStorageSizes {
+        try await dbQueue.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT m.tbl_name AS owner, SUM(d.pgsize) AS bytes
+                FROM dbstat d
+                JOIN sqlite_master m ON m.name = d.name
+                GROUP BY m.tbl_name
+                """)
+            var byTable: [String: Int64] = [:]
+            for row in rows {
+                byTable[row["owner"]] = row["bytes"]
+            }
+            var sizes: [SyncedResource: Int64] = [:]
+            for resource in SyncedResource.allCases {
+                sizes[resource] = byTable[Self.syncTableName(for: resource)] ?? 0
+            }
+            // The eighth table, read off the same pass. It is never sent — see `SyncStorageSizes` —
+            // but the pane reports it beside the seven because a reader asking *what is using this
+            // phone* is asking about exactly the table that dominates the answer.
+            return SyncStorageSizes(
+                resources: sizes,
+                biometricSamples: byTable["biometric_samples"] ?? 0)
+        }
+    }
+
+    /// This phone's table for a resource — see `storageByteSizes()`.
+    private static func syncTableName(for resource: SyncedResource) -> String {
+        switch resource {
+        case .profile: return "user_profiles"
+        case .receptiveInactivities: return "receptive_inactivities"
+        case .recoveries: return "recoveries"
+        case .sleeps: return "sleeps"
+        case .stepCounts: return "stepCounts"
+        case .strains: return "strains"
+        case .workouts: return "workouts"
+        }
+    }
+
     /// Insert or replace every entry given, in **one** transaction.
     ///
     /// The date is snapped here for `saveReceptiveInactivity`'s reason. **The id is not touched**: it is
     /// the row's primary key and, on this table, the mechanism that makes re-importing the bundled file
     /// rewrite its rows instead of appending a second copy of every one — so an implementation here that
     /// minted an id for a row arriving without one would quietly double the table.
+    ///
+    /// **The two local-only energy tags are carried over from the row already on disk.** A sync row has
+    /// no fields for `energy_point`/`energy_direction` (`v43`), and `save` is INSERT-or-REPLACE, so a
+    /// record built from the wire alone would NULL both — silently erasing a tag this phone is the only
+    /// holder of. The existing row supplies them; a row this phone has never seen inserts with both
+    /// NULL, which is the honest answer. This is the receptive path's half of the rule
+    /// `RestoreFromCloudUseCase` applies to the profile by refusing to overwrite it at all.
     public func saveSyncReceptiveInactivityRows(_ rows: [ReceptiveInactivitySyncRow]) throws {
         guard !rows.isEmpty else { return }
         try dbQueue.write { db in
             for row in rows {
-                var record = ReceptiveInactivityRecord(row)
+                let existing = try ReceptiveInactivityRecord.fetchOne(db, key: row.id)
+                var record = ReceptiveInactivityRecord(
+                    row, preservingLocalFieldsOf: existing)
                 record.date = row.date.startOfDay
                 try record.save(db)
             }
@@ -2386,6 +2541,7 @@ extension LocalDatabaseManager: StepCountSyncStore {}
 /// `UUID()` — and the second of those does not fail either, it appends. The stored shape has no such
 /// seam, so it is the one this door speaks.
 extension LocalDatabaseManager: ReceptiveInactivitySyncStore {}
+extension LocalDatabaseManager: SyncResourceSizing {}
 
 /// The sync's own door into `user_profiles`, taken on at the same choke point and for the same reason —
 /// and the one whose two questions are furthest apart.

@@ -15,8 +15,11 @@ public final class WhoopMockBLEManager: @unchecked Sendable {
     private var motionContinuations: [UUID: AsyncStream<MotionBatch>.Continuation] = [:]
     private var stepCounterContinuations: [UUID: AsyncStream<StepCounterSample>.Continuation] = [:]
     private var historicalTelemetryContinuations: [UUID: AsyncStream<BiometricSample>.Continuation] = [:]
+    private var discoveredContinuations: [UUID: AsyncStream<[WhoopDevice]>.Continuation] = [:]
 
     private var currentDevice: WhoopDevice
+    private var discoveredStraps: [WhoopDevice] = []
+    private var selectedStrapValue: StrapSelection?
 
     public init() {
         self.currentDevice = WhoopDevice(
@@ -44,6 +47,64 @@ public final class WhoopMockBLEManager: @unchecked Sendable {
                 self?.removeDeviceContinuation(id)
             }
         }
+    }
+
+    /// Two simulated straps, so the Device page's list has something to draw in Previews.
+    ///
+    /// **A mock with one strap would exercise none of the feature's interesting states** — the
+    /// selected row, the unselected rows, and the list reordering when the choice changes. The two
+    /// differ in model and signal so the ordering rule is visible rather than inferred.
+    public var mockStraps: [WhoopDevice] {
+        [
+            WhoopDevice(
+                id: "MOCK-STRAP-5-0-DEVICE",
+                name: "Strap 5.0 (Simulated)",
+                hardwareGeneration: .whoop5,
+                batteryPercentage: 64,
+                connectionState: .disconnected,
+                isOnBody: true,
+                isCharging: false,
+                firmwareVersion: "50.42.1.0",
+                serialNumber: "WP5-112358",
+                signalStrengthRssi: -72),
+            WhoopDevice(
+                id: "MOCK-STRAP-4-0-DEVICE",
+                name: "Strap 4.0 (Simulated)",
+                hardwareGeneration: .whoop4,
+                batteryPercentage: 88,
+                connectionState: .disconnected,
+                isOnBody: true,
+                isCharging: false,
+                firmwareVersion: "41.14.2.0",
+                serialNumber: "WP4-984210",
+                signalStrengthRssi: -58)
+        ]
+    }
+
+    public var discoveredStrapsStream: AsyncStream<[WhoopDevice]> {
+        AsyncStream { continuation in
+            let id = UUID()
+            continuationLock.lock()
+            discoveredContinuations[id] = continuation
+            let snapshot = discoveredStraps
+            continuationLock.unlock()
+            continuation.yield(snapshot)
+            continuation.onTermination = { [weak self] _ in
+                guard let self else { return }
+                self.continuationLock.lock()
+                self.discoveredContinuations[id] = nil
+                self.continuationLock.unlock()
+            }
+        }
+    }
+
+    private func publishDiscoveredStraps() {
+        continuationLock.lock()
+        let snapshot = StrapSelectionPolicy.ordered(
+            discoveredStraps, selectedId: selectedStrapValue?.id)
+        let targets = Array(discoveredContinuations.values)
+        continuationLock.unlock()
+        for target in targets { target.yield(snapshot) }
     }
 
     public var liveTelemetryStream: AsyncStream<BiometricSample> {
@@ -181,6 +242,46 @@ public final class WhoopMockBLEManager: @unchecked Sendable {
     }
 
     public func stopScanning() {}
+
+    /// The mock's "radio": the two simulated straps appear at once. No auto-connect — this is the
+    /// list mode, and the tap is what moves the simulated link.
+    public func startDiscovery() {
+        continuationLock.lock()
+        discoveredStraps = mockStraps
+        continuationLock.unlock()
+        publishDiscoveredStraps()
+    }
+
+    public func stopDiscovery() {}
+
+    public func selectedStrap() -> StrapSelection? {
+        continuationLock.lock()
+        defer { continuationLock.unlock() }
+        return selectedStrapValue
+    }
+
+    @discardableResult
+    public func selectStrap(_ deviceId: String) -> Bool {
+        guard let strap = mockStraps.first(where: { $0.id == deviceId }) else { return false }
+        currentDevice = WhoopDevice(
+            id: strap.id,
+            name: strap.name,
+            hardwareGeneration: strap.hardwareGeneration,
+            batteryPercentage: strap.batteryPercentage,
+            connectionState: .connected,
+            isOnBody: strap.isOnBody,
+            isCharging: false,
+            firmwareVersion: strap.firmwareVersion,
+            serialNumber: strap.serialNumber,
+            signalStrengthRssi: strap.signalStrengthRssi)
+        yieldDevice(currentDevice)
+        continuationLock.lock()
+        selectedStrapValue = StrapSelection(id: strap.id, name: strap.name)
+        discoveredStraps = StrapSelectionPolicy.merged(discoveredStraps, with: strap)
+        continuationLock.unlock()
+        publishDiscoveredStraps()
+        return true
+    }
 
     /// The mock has no link that can drop and no process that can be suspended, so there is nothing
     /// for a foreground re-arm to do. It stays a no-op rather than `startScanning()`: the mock's

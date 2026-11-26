@@ -52,8 +52,7 @@ public struct StressDetailView: View {
                         .padding(.top, 4)
                     footnote
                 } else {
-                    Text("No measured daytime stress for this day. The model needs still windows "
-                        + "with enough beats, and at least three prior days to score against.")
+                    Text(emptyStateText)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.textSecondary)
                         .multilineTextAlignment(.center)
@@ -71,6 +70,53 @@ public struct StressDetailView: View {
         .preferredColorScheme(.dark)
         // The tick loop is the `.task`, so leaving the page cancels it and there is no timer to stop.
         .task { await monitor.run(day: day, date: date) }
+    }
+
+    /// What the empty chart says — **and the states it distinguishes are not the same absence.**
+    ///
+    /// A past day with no windows is a day nothing measurable happened on. A **live** page with none
+    /// is either waiting for the link or naming the input that is missing: a heart rate with no R-R
+    /// intervals and a heart rate with no motion are different problems with different repairs, and
+    /// the page is where the reader can see the difference. The sentence used to claim "at least
+    /// three prior days", which stopped being true when the recent-baseline fallback landed.
+    private var emptyStateText: String {
+        Self.emptyMessage(
+            isTicking: monitor.isTicking,
+            awaitingSamples: monitor.awaitingSamples,
+            lastRefusal: monitor.lastRefusal)
+    }
+
+    /// The empty state's copy as a value, for `hero(for:)`'s reason: the runner has no renderer, and
+    /// which of these five states a page is in is exactly what a screenshot of one state cannot see.
+    public nonisolated static func emptyMessage(
+        isTicking: Bool,
+        awaitingSamples: Bool,
+        lastRefusal: StressWindowRefusal?
+    ) -> String {
+        guard isTicking else {
+            return "No measured daytime stress for this day. The model needs five-minute windows "
+                + "with at least \(StressMath.minimumRRIntervals) beats and a still wrist."
+        }
+        if awaitingSamples {
+            return "Waiting for the strap to send. The monitor scores a five-minute window as soon "
+                + "as the link delivers one with at least \(StressMath.minimumRRIntervals) beats and "
+                + "a still wrist."
+        }
+        switch lastRefusal {
+        case .shortOfIntervals:
+            return "The live link is sending a heart rate but not beat intervals. Stress is "
+                + "computed from R-R intervals; sync the strap's stored history and this day can be "
+                + "scored from those records."
+        case .notResting:
+            return "No motion is arriving from the strap, so the model cannot tell a still window "
+                + "from a moving one."
+        case .noHeartRate:
+            return "The window carried beats but no heart rate."
+        case nil:
+            return "Listening for a still five-minute window. Each needs at least "
+                + "\(StressMath.minimumRRIntervals) beats and a still wrist; a day with no personal "
+                + "baseline builds its reference from the first hour of those windows."
+        }
     }
 
     /// The gauge's figure: the **latest** scored window, as the reference draws it (its `2.4 / HIGH /

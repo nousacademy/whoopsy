@@ -12,6 +12,10 @@ public final class DIContainer: @unchecked Sendable {
     public let strainRepository: any StrainRepository
     public let sleepRepository: any SleepRepository
     public let napRepository: any NapRepository
+    /// The owner's own cuff readings — local-only, not one of the seven synced resources.
+    public let bloodPressureRepository: any BloodPressureRepository
+    /// The latest ECG Apple Health holds — a read-through with no table of its own.
+    public let electrocardiogramRepository: any ElectrocardiogramRepository
     public let userProfileRepository: any UserProfileRepository
     public let workoutRepository: any WorkoutRepository
     public let receptiveInactivityRepository: any ReceptiveInactivityRepository
@@ -35,6 +39,12 @@ public final class DIContainer: @unchecked Sendable {
     /// Classifies the nights a drain delivered, then publishes them — see `RefreshNightsUseCase`.
     public let refreshNightsUseCase: RefreshNightsUseCase
     public let analyzeStressUseCase: AnalyzeStressUseCase
+    /// Fits the cuff readings into a personal calibration — reads only, writes nothing. Built here
+    /// rather than in the screen so the pairing rule has one owner.
+    public let bloodPressureEstimateUseCase: BloodPressureEstimateUseCase
+    /// The strap's beat-interval check behind the Heart Screener card — reads `biometric_samples`
+    /// and `sleeps`, writes nothing.
+    public let analyzeRhythmUseCase: AnalyzeRhythmUseCase
     public let analyzeSleepStressUseCase: AnalyzeSleepStressUseCase
     public let manageBLEConnectionUseCase: ManageBLEConnectionUseCase
     public let syncHistoricalDataUseCase: SyncHistoricalDataUseCase
@@ -115,6 +125,9 @@ public final class DIContainer: @unchecked Sendable {
     /// that carries every stored column and round-trips — `RecoveryMetric` has read-time derivations
     /// with no column, so a push built on the entity would invent them.
     public let syncEngine: SyncEngine
+
+    /// The `STORAGE` pane's table sizes, over this phone's own tables — see `SyncResourceSizing`.
+    public let measureSyncResourceSizesUseCase: MeasureSyncResourceSizesUseCase
     /// The once-a-day upload. Long-running (`runLoop` sleeps until 18:00 Eastern), so it is started
     /// from `MainContainerView`'s app-level task like the step counter and the motion recorder.
     public let dailySyncUseCase: DailySyncUseCase
@@ -232,6 +245,9 @@ public final class DIContainer: @unchecked Sendable {
         // generation from these choices, so the store has to exist first.
         let strapModels = UserDefaultsStrapModelRepository()
         self.strapModelRepository = strapModels
+        // The *which strap* choice beside the *which model* map — one key, one value, and the same
+        // reason it is `UserDefaults` rather than a table: a preference about hardware, not a row.
+        let strapSelection = UserDefaultsStrapSelectionRepository()
         // Built here rather than at its own assignment below, because the export is handed it: the
         // `Whoopsy` export is the one reader that takes the app's *settings* as well as its tables —
         // `AppPreferences` is `UserDefaults`-backed and is not a row in any table — so the local has
@@ -262,7 +278,9 @@ public final class DIContainer: @unchecked Sendable {
         let apiToken = WhoopsyAPIClient.configuredToken()
         self.protocolCatalog = WhoopProtocolCatalog()
         self.bleRepository = WhoopBLEDeviceRepositoryImpl(
-            useMock: useMockBLE, strapModelRepository: strapModels)
+            useMock: useMockBLE,
+            strapModelRepository: strapModels,
+            strapSelectionRepository: strapSelection)
         self.biometricRepository = GRDBBiometricRepository(db: db)
         // **The routing decorator, or the plain repository — and the branch is the feature rather than
         // a convenience.** `CloudRecoveryRepository` answers a day from SQLite first and, only when the
@@ -363,6 +381,7 @@ public final class DIContainer: @unchecked Sendable {
                 workoutStore: db),
             settingsStore: syncSettings,
             isCallWindowOpen: cloudWindow)
+        self.measureSyncResourceSizesUseCase = MeasureSyncResourceSizesUseCase(store: db)
         self.dailySyncUseCase = DailySyncUseCase(
             engine: syncEngine,
             settingsStore: syncSettings)
@@ -403,6 +422,11 @@ public final class DIContainer: @unchecked Sendable {
                 status: syncStatus, isCallWindowOpen: readWindow)
             : GRDBSleepRepository(db: db)
         self.napRepository = GRDBNapRepository(db: db)
+        // **Local-only, and deliberately not a synced resource.** The Worker carries no
+        // blood-pressure table, and the estimate is this app's own fit to the owner's cuff readings
+        // rather than the strap maker's server figure — so there is no decorator here, on the same
+        // rule as `napRepository`.
+        self.bloodPressureRepository = GRDBBloodPressureRepository(db: db)
         self.userProfileRepository = configured
             ? CloudUserProfileRepository(
                 local: GRDBUserProfileRepository(db: db), cloud: cloud, settingsStore: syncSettings,
@@ -484,8 +508,32 @@ public final class DIContainer: @unchecked Sendable {
             repository: sleepRepository
         )
 
+        // **The motion repository is not optional in production, however optional the type is.**
+        // `StressWindowEvaluator.features` falls back to `motionEpochs` only when no sample carries
+        // an accelerometer, and that is exactly the live path: `0x2A37` and packet 40 have a heart
+        // rate and R-R and no motion lane. Without this argument a live-only day is refused
+        // `notResting` on every window no matter how still the wrist was — measured 2026-11-21, with
+        // 6 still epochs at 1.019 G in the bucket and every one of 16 buckets refused. The
+        // fallback's default exists so fixtures can omit it; a build that omits it in production
+        // cannot score the stress monitor from live data at all.
         self.analyzeStressUseCase = AnalyzeStressUseCase(
-            biometricRepository: biometricRepository
+            biometricRepository: biometricRepository,
+            motionRepository: motionEpochRepository
+        )
+
+        // The cuff-calibrated estimate's one reader. It fits the owner's measured readings against
+        // that morning's `recoveries` row and writes nothing — see `BloodPressureMath` for the model
+        // and `BloodPressureEstimateUseCase` for the morning-pairing rule.
+        self.bloodPressureEstimateUseCase = BloodPressureEstimateUseCase(
+            readingRepository: bloodPressureRepository,
+            recoveryRepository: recoveryRepository
+        )
+
+        // The Heart Screener's fallback. It reads the newest stored night and, with none, the last
+        // twenty-four hours — and writes nothing.
+        self.analyzeRhythmUseCase = AnalyzeRhythmUseCase(
+            biometricRepository: biometricRepository,
+            sleepRepository: sleepRepository
         )
 
         // The same no-schema bargain one line up, pointed at the window that model throws away. It
@@ -536,9 +584,15 @@ public final class DIContainer: @unchecked Sendable {
         )
         // The same repositories the strap path writes through, so an import and a strap run land in
         // one table under one day key rather than two stores that can disagree.
+        // One health store object for both readers. The ECG card and the import are two questions to
+        // the same store, and a second `HKHealthStore` would be a second authorization handle for no
+        // benefit — the preview arm is shared for the same reason.
+        let healthStoreClient = useMockBLE
+            ? HealthStoreClientFactory.makePreview() : HealthStoreClientFactory.make()
+        self.electrocardiogramRepository = HealthKitElectrocardiogramRepository(
+            store: healthStoreClient)
         self.healthKitSync = HealthKitBridge(
-            store: useMockBLE
-                ? HealthStoreClientFactory.makePreview() : HealthStoreClientFactory.make(),
+            store: healthStoreClient,
             recoveryRepository: recoveryRepository,
             sleepRepository: sleepRepository,
             userProfileRepository: userProfileRepository)

@@ -1170,7 +1170,7 @@ public final class LiveSessionUseCase {
         // would report a speed falling towards zero with no movement behind it.
         let ordered = routePoints.filter(\.isPlausible).sorted { $0.timestamp < $1.timestamp }
         let distance = ordered.count >= RouteDistance.minimumPointCount
-            ? RouteDistance.meters(
+            ? RouteDistance.pathMeters(
                 along: ordered.map { (latitude: $0.latitude, longitude: $0.longitude) })
             : nil
         let span = ordered.count >= 2

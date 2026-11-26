@@ -21,6 +21,14 @@ import Foundation
 /// `desiredAccuracy` stays `kCLLocationAccuracyBest`: `BestForNavigation` is for turn-by-turn and
 /// spends more power for a precision no route drawing can show.
 ///
+/// ### The gate on each fix is in `RouteFixGate`
+///
+/// The manager's settings reduce how often a jittery fix arrives; they do not decide whether it is
+/// evidence. `didUpdateLocations` therefore asks `RouteFixGate` before yielding one — invalid
+/// accuracies and worse-than-20 m fixes are refused, a known-too-slow speed is refused after the
+/// first fix, and the first fix is exempt so the offline map can centre before the user moves.
+/// The rule lives in `Core` so the suite can pin it without a `CLLocationManager`.
+///
 /// ### `allowsBackgroundLocationUpdates` needs the plist, and is an exception without it
 ///
 /// Setting it `true` when `UIBackgroundModes` does not declare `location` raises
@@ -43,6 +51,13 @@ public final class CoreLocationTrackingService: NSObject, LocationTracking, @pre
     private var managerStorage: CLLocationManager?
 
     private var continuation: AsyncStream<WorkoutRoutePoint>.Continuation?
+
+    /// Whether a fix has been delivered since the current stream started.
+    ///
+    /// **The offline map's centring depends on the first fix getting through**, even when the user is
+    /// standing still choosing a map. `RouteFixGate` exempts exactly that fix from its speed test and
+    /// no other; resetting this on `start()` is what re-arms the exemption for a new session.
+    private var hasDeliveredFirstFix = false
 
     /// The parked answer to an in-flight `requestPermission()`, or `nil` when none is pending.
     ///
@@ -93,6 +108,7 @@ public final class CoreLocationTrackingService: NSObject, LocationTracking, @pre
     public func start() -> AsyncStream<WorkoutRoutePoint> {
         AsyncStream { continuation in
             self.continuation = continuation
+            self.hasDeliveredFirstFix = false
             self.activeManager.startUpdatingLocation()
         }
     }
@@ -115,6 +131,16 @@ public final class CoreLocationTrackingService: NSObject, LocationTracking, @pre
 
     public func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
         guard let location = locations.last else { return }
+        // **The documented primary filter, finally enforced.** A negative horizontal accuracy is
+        // CoreLocation's "this coordinate is not valid"; a poor one is a fix whose uncertainty is
+        // larger than the distance between fixes, and `distanceFilter` still delivers it. Filing
+        // either is how a standing phone accumulates a phantom distance.
+        guard RouteFixGate.accepts(
+            horizontalAccuracy: location.horizontalAccuracy,
+            speed: location.speed,
+            isFirstFix: !hasDeliveredFirstFix)
+        else { return }
+        hasDeliveredFirstFix = true
         // `heartRate: 0` is the documented sentinel for "the strap had no reading then" — see
         // `WorkoutRoutePointRecord`. This service knows only position, so it has nothing to stamp;
         // `LiveSessionUseCase` is what holds a heart rate and re-stamps each point.

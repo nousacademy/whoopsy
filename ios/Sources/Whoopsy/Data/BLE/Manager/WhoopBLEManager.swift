@@ -87,6 +87,35 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
     /// app's observation.
     private var serviceObservedGenerations: [String: WhoopHardwareGeneration] = [:]
 
+    /// The user's chosen strap, and an in-memory copy of it.
+    ///
+    /// **The copy exists for `strapModelCache`'s reason**: `didDiscover` is a synchronous CoreBluetooth
+    /// callback and the store is `async`, so the choice has to be primed before a scan starts. It is
+    /// read under `strapModelLock` because the same callback reads it from the BLE queue while
+    /// `refreshStrapSelection` writes it from the caller's task.
+    ///
+    /// `nil` repository is the mock and any hand-built manager; `nil` cache is *no choice*, which is
+    /// the one state in which an automatic scan may link to the first strap it hears.
+    private let strapSelectionRepository: (any StrapSelectionRepository)?
+    private var selectedStrapCache: StrapSelection?
+
+    /// The discovery session — the straps heard, and the ones the Device page is choosing between.
+    ///
+    /// **A separate list from `currentDeviceState` on purpose.** That state is the one link; this is
+    /// every strap on the air, none of which is connected. `didDiscover` is called from `bleQueue`
+    /// while `startDiscovery`, `selectStrap` and the stream's getter are called from a view model's
+    /// task, so these fields are locked rather than relying on the delegate queue — the same split
+    /// `drainSession` documents.
+    ///
+    /// `isDiscoveryOnly` is the mode: a discovery scan never adopts a peripheral, while an automatic
+    /// scan (`startScanning`) links to the chosen strap and stops. It is cleared by `stopScanning`
+    /// so a later automatic scan cannot inherit the list mode from a page that went away.
+    private let discoveryLock = NSLock()
+    private var discoveredPeripherals: [String: CBPeripheral] = [:]
+    private var discoveredDevices: [WhoopDevice] = []
+    private var isDiscoveryOnly = false
+    private var discoveredContinuations: [UUID: AsyncStream<[WhoopDevice]>.Continuation] = [:]
+
     /// Sequence numbers for outgoing command frames, which are a field of the inner record.
     private let sequence = WhoopCommandSequence()
 
@@ -191,6 +220,18 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
     /// to stream its type-47 records. See `didWriteValueFor` below.
     private var isAwaitingBondHandshakeAck = false
 
+    /// Bond-handshake retries on this link, and the two numbers that bound them.
+    ///
+    /// **Measured 2026-11-21: the hello loses a race with iOS's just-works pairing.** The confirmed
+    /// write came back `insufficientAuthentication` 0.36 s after it was issued, and `bluetoothd`
+    /// completed the pairing **0.22 s after that**. The app cleared its waiting flag and left the
+    /// producers unarmed for the rest of the link — a race, not a refusal. These retries and the
+    /// successful-write hook in `didWriteValueFor` close it; both are BLE-queue state, like the
+    /// other per-link flags.
+    private var bondRetryAttempts = 0
+    private static let maximumBondRetries = 3
+    private static let bondRetryDelay: TimeInterval = 2
+
     /// The 5.0/MG notify characteristics discovery found **before** the bond was acknowledged.
     ///
     /// **Subscribing these at discovery is what wedges a 5.0.** noop's field evidence is explicit: the
@@ -289,8 +330,12 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
     /// Whether the unreadable-battery log has fired for this link.
     private var hasLoggedUnreadableBattery = false
 
-    public init(strapModelRepository: (any StrapModelRepository)? = nil) {
+    public init(
+        strapModelRepository: (any StrapModelRepository)? = nil,
+        strapSelectionRepository: (any StrapSelectionRepository)? = nil
+    ) {
         self.strapModelRepository = strapModelRepository
+        self.strapSelectionRepository = strapSelectionRepository
         let queue = DispatchQueue(label: "org.whoopsy.ble.queue")
         self.bleQueue = queue
         super.init()
@@ -590,6 +635,211 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
         continuationLock.unlock()
     }
 
+    // MARK: - Discovery
+
+    /// The straps heard during the discovery session, strongest signal first.
+    ///
+    /// Replays the current list to a new subscriber, like `deviceStream` replays the current device:
+    /// the Device page subscribes on open and must draw straps heard a moment before it existed.
+    public var discoveredStrapsStream: AsyncStream<[WhoopDevice]> {
+        AsyncStream { continuation in
+            let id = UUID()
+            continuationLock.lock()
+            discoveredContinuations[id] = continuation
+            continuationLock.unlock()
+            continuation.yield(discoveredSnapshot())
+            continuation.onTermination = { [weak self] _ in
+                self?.removeDiscoveredContinuation(id)
+            }
+        }
+    }
+
+    private func removeDiscoveredContinuation(_ id: UUID) {
+        continuationLock.lock()
+        discoveredContinuations[id] = nil
+        continuationLock.unlock()
+    }
+
+    /// The list as a subscriber sees it: the session's straps, chosen first, strongest next.
+    ///
+    /// The two locks are taken in sequence rather than nested, so a publisher cannot deadlock
+    /// against a getter that reads the other one first.
+    private func discoveredSnapshot() -> [WhoopDevice] {
+        discoveryLock.lock()
+        let devices = discoveredDevices
+        discoveryLock.unlock()
+        strapModelLock.lock()
+        let selected = selectedStrapCache?.id
+        strapModelLock.unlock()
+        return StrapSelectionPolicy.ordered(devices, selectedId: selected)
+    }
+
+    private func publishDiscoveredStraps() {
+        let snapshot = discoveredSnapshot()
+        continuationLock.lock()
+        let targets = Array(discoveredContinuations.values)
+        continuationLock.unlock()
+        for target in targets { target.yield(snapshot) }
+    }
+
+    /// Scans **without connecting**, so the Device page can list what is in range and the user's tap
+    /// is what chooses. `startScanning()` is the automatic counterpart.
+    ///
+    /// **It deliberately does not emit a `.scanning` device state.** `startScanning()` writes a
+    /// placeholder with an empty id, and writing that here would replace the connected strap's hero,
+    /// battery and firmware with a blank device for as long as the list is open. The page's own
+    /// `isScanning` flag is the indicator; the device stream keeps describing the link.
+    ///
+    /// The list is cleared per invocation, so a session means *what was heard since this scan began*.
+    /// `AllowDuplicatesKey: false` means each strap appears once with the signal it was first heard
+    /// at — the list is a session, not a live signal meter.
+    public func startDiscovery() {
+        guard centralManager.state == .poweredOn else {
+            AppLogger.ble.warning(
+                "Cannot start discovery: Bluetooth state is \(String(describing: self.centralManager.state))")
+            return
+        }
+        discoveryLock.lock()
+        isDiscoveryOnly = true
+        discoveredPeripherals.removeAll()
+        discoveredDevices.removeAll()
+        discoveryLock.unlock()
+        publishDiscoveredStraps()
+        AppLogger.ble.info("Starting strap discovery")
+        centralManager.scanForPeripherals(
+            withServices: WhoopGATTConstants.scannableServiceUUIDs,
+            options: [CBCentralManagerScanOptionAllowDuplicatesKey: false]
+        )
+    }
+
+    /// Stops the scan and leaves the accumulated list for the page to keep drawing until it goes
+    /// away. Clears the list mode, so a later automatic scan cannot inherit it.
+    public func stopDiscovery() {
+        discoveryLock.lock()
+        isDiscoveryOnly = false
+        discoveryLock.unlock()
+        centralManager.stopScan()
+    }
+
+    /// Loads the chosen strap before a scan, for `refreshStrapModels`' reason: `didDiscover` cannot
+    /// await, and the choice decides whether a discovered strap may be adopted.
+    public func refreshStrapSelection() async {
+        guard let strapSelectionRepository else { return }
+        let selection = await strapSelectionRepository.selectedStrap()
+        storeSelectedStrap(selection)
+        publishDiscoveredStraps()
+    }
+
+    /// The chosen strap, read from the store and cached for the next discovery.
+    public func selectedStrap() async -> StrapSelection? {
+        guard let strapSelectionRepository else { return cachedSelectedStrap() }
+        let selection = await strapSelectionRepository.selectedStrap()
+        storeSelectedStrap(selection)
+        return selection
+    }
+
+    private func storeSelectedStrap(_ selection: StrapSelection?) {
+        strapModelLock.lock()
+        selectedStrapCache = selection
+        strapModelLock.unlock()
+    }
+
+    private func cachedSelectedStrap() -> StrapSelection? {
+        strapModelLock.lock()
+        defer { strapModelLock.unlock() }
+        return selectedStrapCache
+    }
+
+    /// The peripheral and advertised name of a strap in the current discovery session.
+    ///
+    /// A synchronous helper rather than three lines inside `selectStrap`: an `NSLock` cannot be
+    /// locked from an `async` context, so every lock in an async method is scoped into a function
+    /// like this one.
+    private func discoveredStrap(_ deviceId: String) -> (peripheral: CBPeripheral, name: String)? {
+        discoveryLock.lock()
+        defer { discoveryLock.unlock() }
+        guard let peripheral = discoveredPeripherals[deviceId],
+              let name = discoveredDevices.first(where: { $0.id == deviceId })?.name
+        else { return nil }
+        return (peripheral, name)
+    }
+
+    /// Applies an explicit connect's reconnect state and installs the new peripheral.
+    ///
+    /// Returns the link being replaced, if any. The new peripheral is installed **before** the old
+    /// one is cancelled — see `selectStrap` — and under the same lock `resumeStandingConnect` reads
+    /// it under.
+    private func adoptLink(to peripheral: CBPeripheral) -> CBPeripheral? {
+        reconnectLock.lock()
+        intentionalDisconnect = false
+        standingConnectAttemptedAt = Date()
+        consecutiveRefusals = 0
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        let previous = connectedPeripheral
+        connectedPeripheral = peripheral
+        reconnectLock.unlock()
+        return previous
+    }
+
+    /// Remembers `deviceId` and links to it, replacing a different strap.
+    ///
+    /// **The new peripheral is installed before the old link is cancelled**, and that order is
+    /// load-bearing: `didDisconnectPeripheral` for the old strap arrives afterwards, and it must see
+    /// a `connectedPeripheral` that is not itself in order to know it is not the link any more. The
+    /// callback guards at the bottom of this class are the other half of that rule.
+    ///
+    /// Returns `false` without touching the link when the id is not in the current discovery set —
+    /// a tap on a row that walked away. The store is written only after that check, so a failed tap
+    /// cannot leave the app pointed at a strap it never heard.
+    @discardableResult
+    public func selectStrap(_ deviceId: String) async -> Bool {
+        guard let discovered = discoveredStrap(deviceId) else { return false }
+
+        let selection = StrapSelection(id: deviceId, name: discovered.name)
+        if let strapSelectionRepository {
+            await strapSelectionRepository.setSelectedStrap(selection)
+        }
+        storeSelectedStrap(selection)
+        publishDiscoveredStraps()
+
+        beginLink(to: discovered.peripheral)
+        AppLogger.ble.notice("Selected strap \(discovered.name, privacy: .public)")
+        return true
+    }
+
+    /// The one tail every explicit connect shares: install the target, retire the old link, and
+    /// issue the connect.
+    ///
+    /// **The new peripheral is installed before the old link is cancelled**, and that order is
+    /// load-bearing: `didDisconnectPeripheral` for the old strap arrives afterwards, and it must see
+    /// a `connectedPeripheral` that is not itself in order to know it is not the link any more. The
+    /// callback guards are the other half of that rule.
+    private func beginLink(to peripheral: CBPeripheral) {
+        let previous = adoptLink(to: peripheral)
+        peripheral.delegate = self
+        if let previous, previous.identifier != peripheral.identifier {
+            // **The old link's disconnect callback is now ignored by the identity guard**, so the
+            // two things it would have done for a current link have to be done here: stop the
+            // keep-alive, and conclude a drain that can no longer receive a frame. Skipping the
+            // second would leave the drain's caller suspended forever.
+            stopKeepAlive()
+            concludeDrain(reason: .aborted)
+            centralManager.cancelPeripheralConnection(previous)
+        }
+        prepareForNewLink()
+        updateDeviceState {
+            resolvedDevice(
+                for: peripheral,
+                connectionState: .connecting,
+                fallback: currentDeviceState)
+        }
+        centralManager.connect(peripheral, options: [
+            CBConnectPeripheralOptionNotifyOnConnectionKey: true,
+            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
+        ])
+    }
+
     /// The strap's decoded 100 Hz motion, for the step counter.
     ///
     /// Registered exactly as `liveTelemetryStream` is — a dictionary keyed by `UUID`, pruned in
@@ -738,6 +988,10 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
             AppLogger.ble.warning("Cannot start scan: Bluetooth state is \(String(describing: self.centralManager.state))")
             return
         }
+        // The automatic scan adopts a strap, so it must not inherit a discovery page's list mode.
+        discoveryLock.lock()
+        isDiscoveryOnly = false
+        discoveryLock.unlock()
         AppLogger.ble.info("Starting scan for strap devices...")
         updateDeviceState {
             WhoopDevice(id: "", name: "Scanning...", connectionState: .scanning)
@@ -749,6 +1003,9 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
     }
 
     public func stopScanning() {
+        discoveryLock.lock()
+        isDiscoveryOnly = false
+        discoveryLock.unlock()
         centralManager.stopScan()
         if currentDeviceState?.connectionState == .scanning {
             updateDeviceState {
@@ -794,28 +1051,16 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
         }
     }
 
+    /// Connects to a strap in the current discovery session by identifier.
+    ///
+    /// **The id is looked up in the session's list, not in the one retained peripheral.** That
+    /// precondition was the limitation this feature removes: before there was a list, the only id
+    /// this could accept was the one a previous scan had already adopted. A stale id — from a
+    /// previous session or a previous install — is a no-op rather than an error, because there is
+    /// no peripheral object to address it to.
     public func connect(to deviceId: String) {
-        // If peripheral is discovered, initiate connection
-        guard let peripheral = connectedPeripheral, peripheral.identifier.uuidString == deviceId else {
-            return
-        }
-        // An explicit connect is the instruction that cancels an earlier explicit disconnect, and it
-        // also supersedes a retry still waiting on the refusal floor.
-        reconnectLock.lock()
-        intentionalDisconnect = false
-        standingConnectAttemptedAt = Date()
-        // An explicit connect is a person's answer to a capped loop, so it clears the count too.
-        consecutiveRefusals = 0
-        reconnectTask?.cancel()
-        reconnectTask = nil
-        reconnectLock.unlock()
-        updateDeviceState {
-            WhoopDevice(id: deviceId, name: peripheral.name ?? "Strap", connectionState: .connecting)
-        }
-        centralManager.connect(peripheral, options: [
-            CBConnectPeripheralOptionNotifyOnConnectionKey: true,
-            CBConnectPeripheralOptionNotifyOnDisconnectionKey: true
-        ])
+        guard let discovered = discoveredStrap(deviceId) else { return }
+        beginLink(to: discovered.peripheral)
     }
 
     public func disconnect() {
@@ -1012,6 +1257,69 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
             """)
         Diagnostics.record("persistent_r21_requested", ["state": enabled ? "on" : "off"])
         return handedToTheLink
+    }
+
+    /// Writes the 5.0/MG `CLIENT_HELLO` and waits for its acknowledgement.
+    ///
+    /// **The hello goes first, and it goes alone.** Both generations' first moves used to be sent
+    /// unconfirmed and in one burst, which for a 5.0 is two mistakes at once: the command
+    /// characteristic is gated on a just-works bond this app never asked for, and a command written
+    /// pre-bond is refused whatever it carries. So the hello is confirmed, and everything else waits
+    /// for `didWriteValueFor`.
+    ///
+    /// **Split out of discovery so it can be retried, and that is a measured correction.** On
+    /// 2026-11-21 the first hello came back `insufficientAuthentication` and the system completed the
+    /// pairing 0.22 s later; the old code treated its one write as the whole answer and left the
+    /// strap's producers unarmed for the rest of the link. A link whose bond arrives late is not a
+    /// refusal, so the failure arm schedules `scheduleBondRetry`, and a later confirmed write that
+    /// succeeds arms the pass from `didWriteValueFor`.
+    private func sendBondHandshake() {
+        guard let profile = currentProfile,
+              let hello = WhoopPacketEncoder5.hello(profile: profile, seq: sequence.next())
+        else { return }
+        // A `false` here means the write never reached CoreBluetooth — no `.write` property to
+        // handshake with. The enables still go out, because a 5.0 that cannot be bonded from this
+        // app is the state it was in before there was a handshake, and there is no reason to
+        // withhold the commands that might still land.
+        isAwaitingBondHandshakeAck = sendConfirmedCommand(hello)
+        let outcome = isAwaitingBondHandshakeAck
+            ? "written with response; awaiting acknowledgement"
+            : "could not be written — no .write property"
+        AppLogger.ble.notice("""
+            5.0/MG: CLIENT_HELLO (\(hello.count) bytes) \(outcome, privacy: .public) on \
+            \(self.commandCharacteristic?.uuid.uuidString ?? "-", privacy: .public).
+            """)
+        if !isAwaitingBondHandshakeAck {
+            sendConnectCommands()
+            // No handshake is possible, so the acknowledgement that would normally release these
+            // will never arrive — attach them now rather than leave the strap with a live link and
+            // no notification path.
+            subscribePendingNotifications()
+        }
+    }
+
+    /// Tries the hello again shortly after a bond-refused write, a bounded number of times.
+    ///
+    /// The pairing this write is waiting for is completed by iOS *after* the write's failure
+    /// callback, so an immediate retry would race the same window; two seconds is comfortably past
+    /// the measured 0.6 s and short enough that a reader watching the Device page sees the producers
+    /// arm. The guard is by peripheral identity, so a retry from a replaced link cannot send a hello
+    /// to the new strap.
+    private func scheduleBondRetry(for peripheral: CBPeripheral) {
+        guard bondRetryAttempts < Self.maximumBondRetries else { return }
+        bondRetryAttempts += 1
+        // The identifier rather than the peripheral: a `CBPeripheral` is not `Sendable`, and the
+        // retry only needs to know whether the link it was scheduled for is still the link.
+        let identifier = peripheral.identifier
+        bleQueue.asyncAfter(deadline: .now() + Self.bondRetryDelay) { [weak self] in
+            guard let self,
+                  !self.hasSentConnectCommands,
+                  !self.isIntentionalDisconnect(),
+                  self.isCurrentLink(identifier)
+            else { return }
+            AppLogger.ble.notice("5.0/MG: retrying the handshake after the bond completed.")
+            self.sendBondHandshake()
+        }
     }
 
     /// Everything this app sends on a command characteristic once the link is ready to take it.
@@ -1792,6 +2100,7 @@ public final class WhoopBLEManager: NSObject, @unchecked Sendable {
         // ask: CoreBluetooth has no link-encryption property at all, so this flag is the only record
         // of whether this connection reached the strap. Reset on both transitions.
         isAwaitingBondHandshakeAck = false
+        bondRetryAttempts = 0
         // A new connection is a new byte stream. Held bytes would be prepended to its first frame and
         // move every field in it.
         reassembler.reset()
@@ -2160,28 +2469,68 @@ extension WhoopBLEManager: CBCentralManagerDelegate {
         }
 
         let devName = peripheral.name ?? "Strap"
-        let gen = resolveGeneration(advertisedName: devName, deviceId: peripheral.identifier.uuidString)
+        let id = peripheral.identifier.uuidString
+        let gen = resolveGeneration(advertisedName: devName, deviceId: id)
+        // **127 is CoreBluetooth's "not available", not a signal of 127 dBm.** Passing it through
+        // would sort a strap this phone measured nothing for above every real reading.
+        let rssi: Int? = RSSI.intValue == 127 ? nil : RSSI.intValue
         AppLogger.ble.notice("""
-            Discovered \(devName, privacy: .public) [\(peripheral.identifier.uuidString, privacy: .public)] \
-            RSSI \(RSSI.intValue, privacy: .public), resolved as \(gen.rawValue, privacy: .public), \
-            advertised services \(advertisedServices.map(\.uuidString).joined(separator: ", "), privacy: .public)
+            Discovered \(devName, privacy: .public) [\(id, privacy: .public)] \
+            RSSI \(rssi.map { String($0) } ?? "unavailable", privacy: .public), resolved as \
+            \(gen.rawValue, privacy: .public), advertised services \
+            \(advertisedServices.map(\.uuidString).joined(separator: ", "), privacy: .public)
             """)
-        self.connectedPeripheral = peripheral
-        peripheral.delegate = self
 
+        // **Every heard strap goes into the session's list, connected or not.** The state is
+        // `.disconnected` because that is true of a row in a list; the connected strap's own state
+        // comes from `currentDeviceState`, not from here.
         let device = WhoopDevice(
-            id: peripheral.identifier.uuidString,
+            id: id,
             name: devName,
             hardwareGeneration: gen,
             batteryPercentage: 100,
-            connectionState: .connecting,
-            signalStrengthRssi: RSSI.intValue
+            connectionState: .disconnected,
+            signalStrengthRssi: rssi
         )
-        updateDeviceState { device }
-        // **The scan has done its job once a strap is in hand.** Everything after this point is
-        // addressed to a retained peripheral, which a pending `connect` reaches whether or not it is
-        // advertising — so leaving the scan running would only let a second discovery race the
-        // connection this line starts, and would keep the radio listening for no one.
+        discoveryLock.lock()
+        discoveredPeripherals[id] = peripheral
+        discoveredDevices = StrapSelectionPolicy.merged(discoveredDevices, with: device)
+        let discoveryOnly = isDiscoveryOnly
+        let session = discoveredDevices
+        discoveryLock.unlock()
+        publishDiscoveredStraps()
+
+        // **A discovery scan lists and never adopts.** This is the whole difference from
+        // `startScanning()`: the user's tap chooses, not the order the radio happened to hear straps.
+        guard !discoveryOnly else { return }
+
+        // Automatic mode: connect only to the strap the choice names. With no choice at all, the
+        // strongest strap heard is the answer — the behavior the app had before there was a choice.
+        strapModelLock.lock()
+        let preferredId = selectedStrapCache?.id
+        strapModelLock.unlock()
+        let orderedIds = StrapSelectionPolicy
+            .ordered(session, selectedId: preferredId)
+            .map(\.id)
+        guard StrapSelectionPolicy.connectTarget(
+            preferredId: preferredId, discoveredIds: orderedIds) == id
+        else { return }
+
+        // A link to this strap is already up or on its way; a second `connect` would only race it.
+        if let current = currentDeviceState, current.id == id,
+           current.connectionState == .connected || current.connectionState == .connecting {
+            return
+        }
+
+        self.connectedPeripheral = peripheral
+        peripheral.delegate = self
+        updateDeviceState { device.updating(connectionState: .connecting) }
+        // The first link is recorded in `didConnect`, not here: a strap that refuses the connect has
+        // not linked, and remembering it would point the next launch at a strap that answered
+        // nothing. **The scan has done its job once the chosen strap is in hand.** Everything after this
+        // point is addressed to a retained peripheral, which a pending `connect` reaches whether or
+        // not it is advertising — so leaving the scan running would only let another discovery race
+        // the connection this line starts.
         stopScanning()
         central.connect(peripheral, options: nil)
     }
@@ -2206,8 +2555,29 @@ extension WhoopBLEManager: CBCentralManagerDelegate {
                 fallback: currentDeviceState
             )
         }
+        recordFirstLinkIfNeeded()
         peripheral.discoverServices(nil)
         beginKeepAliveWindow()
+    }
+
+    /// Records the link as the chosen strap **only when no choice exists**.
+    ///
+    /// This is a record of what linked, not a guess overriding a choice: it runs when the cache is
+    /// `nil` and never when the user (or an earlier link) named one. It sits in `didConnect` rather
+    /// than `didDiscover` so a strap that refuses the connect is not remembered — the next launch
+    /// would otherwise target a strap that answered nothing.
+    private func recordFirstLinkIfNeeded() {
+        strapModelLock.lock()
+        let needsRecording = selectedStrapCache == nil
+        strapModelLock.unlock()
+        guard needsRecording, let current = currentDeviceState, !current.id.isEmpty else { return }
+
+        let selection = StrapSelection(id: current.id, name: current.name)
+        storeSelectedStrap(selection)
+        if let strapSelectionRepository {
+            Task { await strapSelectionRepository.setSelectedStrap(selection) }
+        }
+        publishDiscoveredStraps()
     }
 
     /// The answer to an attempt that did not become a link.
@@ -2219,6 +2589,12 @@ extension WhoopBLEManager: CBCentralManagerDelegate {
     /// retrying it at once is how a transient refusal is made permanent.
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         AppLogger.ble.warning("Failed to connect to \(peripheral.name ?? "Strap"), error: \(String(describing: error))")
+        // A refusal for a strap the user has replaced is about the old link, not this one. Updating
+        // the state or re-arming it here would resurrect the strap `selectStrap` just left behind.
+        guard isCurrentLink(peripheral) else {
+            AppLogger.ble.notice("Ignoring a failed connect for a strap this app is no longer using")
+            return
+        }
         stopKeepAlive()
         prepareForNewLink()
         updateDeviceState {
@@ -2233,6 +2609,14 @@ extension WhoopBLEManager: CBCentralManagerDelegate {
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         AppLogger.ble.warning("Disconnected peripheral: \(peripheral.name ?? "Strap"), error: \(String(describing: error))")
+        // **A callback about a strap we are no longer holding is not about our link.** `selectStrap`
+        // installs the new peripheral *before* cancelling the old one, so this arrives with our state
+        // already describing the new strap. Without the guard it would mark the new link
+        // disconnected and issue a standing connect that brought the old strap back.
+        guard isCurrentLink(peripheral) else {
+            AppLogger.ble.notice("Ignoring a disconnect for a strap this app is no longer using")
+            return
+        }
         stopKeepAlive()
         prepareForNewLink()
         // A drain cannot outlive its link, and its caller must not be left suspended: no further
@@ -2256,6 +2640,22 @@ extension WhoopBLEManager: CBCentralManagerDelegate {
         } else {
             issueStandingConnect(for: peripheral, after: .disconnected)
         }
+    }
+
+    /// Whether `peripheral` is still the strap this manager holds.
+    ///
+    /// The identity test the connect callbacks use to stay out of a replaced link's way. It reads
+    /// `connectedPeripheral` under `reconnectLock`, the same lock `selectStrap` writes it under.
+    private func isCurrentLink(_ peripheral: CBPeripheral) -> Bool {
+        isCurrentLink(peripheral.identifier)
+    }
+
+    /// The same test by identifier, for a scheduled retry that cannot capture a `CBPeripheral`.
+    private func isCurrentLink(_ identifier: UUID) -> Bool {
+        reconnectLock.lock()
+        let current = connectedPeripheral?.identifier
+        reconnectLock.unlock()
+        return current == identifier
     }
 
     /// The device state for a lifecycle transition, preserving what discovery already worked out.
@@ -2411,26 +2811,8 @@ extension WhoopBLEManager: CBPeripheralDelegate {
                 // bytes only for a profile with the CRC16 envelope, which is exactly `.whoop5` and
                 // `.whoop5MG`. A 4.0 takes the `else`, and its path is byte-for-byte what it was.
                 if let profile = currentProfile,
-                   let hello = WhoopPacketEncoder5.hello(profile: profile, seq: sequence.next()) {
-                    // A `false` here means the write never reached CoreBluetooth — no `.write`
-                    // property to handshake with. The enables still go out, because a 5.0 that cannot
-                    // be bonded from this app is the state it was in before this change and there is no
-                    // reason to withhold the commands that might still land.
-                    isAwaitingBondHandshakeAck = sendConfirmedCommand(hello)
-                    let outcome = isAwaitingBondHandshakeAck
-                        ? "written with response; awaiting acknowledgement"
-                        : "could not be written — no .write property"
-                    AppLogger.ble.notice("""
-                        5.0/MG: CLIENT_HELLO (\(hello.count) bytes) \(outcome, privacy: .public) on \
-                        \(char.uuid, privacy: .public).
-                        """)
-                    if !isAwaitingBondHandshakeAck {
-                        sendConnectCommands()
-                        // No handshake is possible, so the acknowledgement that would normally
-                        // release these will never arrive — attach them now rather than leave the
-                        // strap with a live link and no notification path.
-                        subscribePendingNotifications()
-                    }
+                   profile.headerChecksum == .crc16ModbusOverHeader {
+                    sendBondHandshake()
                 } else {
                     AppLogger.ble.notice("""
                         Connect pass for \(self.currentProfile?.generation.rawValue ?? "unknown", privacy: .public) \
@@ -2614,37 +2996,63 @@ extension WhoopBLEManager: CBPeripheralDelegate {
                 """)
         }
 
-        guard isAwaitingBondHandshakeAck else { return }
-        isAwaitingBondHandshakeAck = false
+        if isAwaitingBondHandshakeAck {
+            isAwaitingBondHandshakeAck = false
 
-        guard error == nil else {
-            let nsError = error! as NSError
-            let refusedForBond = nsError.domain == CBATTErrorDomain
-                && (nsError.code == CBATTError.insufficientAuthentication.rawValue
-                    || nsError.code == CBATTError.insufficientEncryption.rawValue)
-            AppLogger.ble.warning("""
-                5.0/MG handshake not acknowledged — the bond did not complete. \
-                \(refusedForBond
-                    ? "The strap refused the write on an unauthenticated link."
-                    : "The write failed for a reason that is not the bond.", privacy: .public) \
-                The producers are left unarmed, because a command written pre-bond is refused anyway.
+            guard error == nil else {
+                let nsError = error! as NSError
+                let refusedForBond = nsError.domain == CBATTErrorDomain
+                    && (nsError.code == CBATTError.insufficientAuthentication.rawValue
+                        || nsError.code == CBATTError.insufficientEncryption.rawValue)
+                AppLogger.ble.warning("""
+                    5.0/MG handshake not acknowledged — the bond did not complete. \
+                    \(refusedForBond
+                        ? "The strap refused the write on an unauthenticated link. iOS may still be completing the pairing; the handshake is retried shortly."
+                        : "The write failed for a reason that is not the bond.", privacy: .public)
+                    The producers are left unarmed until a protected write succeeds.
+                    """)
+                // **The write's failure can precede the bond it started.** iOS completes
+                // just-works pairing asynchronously; measured 2026-11-21, the callback arrived
+                // 0.22 s before `bluetoothd` reported the pairing complete. Retrying is what turns
+                // that race into a working link.
+                if refusedForBond {
+                    scheduleBondRetry(for: peripheral)
+                }
+                return
+            }
+
+            // `.notice`, not `.info`, and the level is the point rather than the volume. `.info` is
+            // memory-only — it reaches a live stream and is never written to the log store — while
+            // the failure arm above logs at `.warning` and is persisted. At `.info` a log archive
+            // collected after the run would hold this handshake's failure and not its success: an
+            // artifact that can only report one of the two answers. This is the line the whole test
+            // is read from.
+            AppLogger.ble.notice("""
+                5.0/MG handshake acknowledged — the link is bonded, so the producers are being armed now.
                 """)
+            bondRetryAttempts = 0
+            sendConnectCommands()
+            // The notification characteristics discovery deferred for the bond. Subscribed here
+            // rather than at discovery for the reason stated in `didDiscoverCharacteristicsFor`:
+            // pre-bond they are refused and wedge the bond.
+            subscribePendingNotifications()
             return
         }
 
-        // `.notice`, not `.info`, and the level is the point rather than the volume. `.info` is
-        // memory-only — it reaches a live stream and is never written to the log store — while the
-        // failure arm above logs at `.warning` and is persisted. At `.info` a log archive collected
-        // after the run would hold this handshake's failure and not its success: an artifact that can
-        // only report one of the two answers. This is the line the whole test is read from.
-        AppLogger.ble.notice("""
-            5.0/MG handshake acknowledged — the link is bonded, so the producers are being armed now.
-            """)
-        sendConnectCommands()
-        // The notification characteristics discovery deferred for the bond. Subscribed here rather
-        // than at discovery for the reason stated in `didDiscoverCharacteristicsFor`: pre-bond they
-        // are refused and wedge the bond.
-        subscribePendingNotifications()
+        // **A successful protected write is proof the bond is up, whatever the hello's callback
+        // said.** If this link is a 5.0/MG whose connect pass never ran — the handshake failed and
+        // the retries have not fired yet — this is the moment to arm the producers rather than
+        // leaving the strap sending an unbonded heart rate for the life of the link.
+        if error == nil,
+           !hasSentConnectCommands,
+           currentProfile?.headerChecksum == .crc16ModbusOverHeader {
+            bondRetryAttempts = 0
+            AppLogger.ble.notice("""
+                5.0/MG: the link accepted a protected write, so the bond is up; arming the producers now.
+                """)
+            sendConnectCommands()
+            subscribePendingNotifications()
+        }
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {

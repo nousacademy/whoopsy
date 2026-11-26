@@ -216,8 +216,8 @@ before it (a detected wake), and that one boolean is the discriminator. `isOwed`
 `true` means any newer input still belongs to the night however late it arrives, `false` takes the grace,
 and `nil` (every row written before `v40`) is owed one re-classification, which stamps the verdict. Nothing
 is backfilled: guessing `false` would restore exactly the bug. §15 pins all three branches, and the
-`NIGHTS check day=… watermark=… end=… edge=… dataEdge=… owed=…` line puts the whole decision in
-`capture.txt`.
+`NIGHTS check day=… watermark=… end=… edge=… dataEdge=… ownEdge=… owed=…` line puts the whole decision
+in `capture.txt`.
 
 **The lesson repeats the entry above it:** a field derived from the same inputs as the value it guards
 cannot independently vouch for that value. The watermark described the night's input, and the night's end
@@ -282,8 +282,40 @@ strap answers for itself in `0x2A24`: **`5.0`**, with `WG50_r52` for the hardwar
 `50.42.1.0` for the firmware, read from a Mac acting as a second central. So the ladder is now
 **stored choice → observed service list → model string → advertised name**, the model string being the
 only rung that separates a 5.0 from a 5.0 MG, and it is persisted when the user has never chosen a
-model — evidence, not a guess, so writing it does not override a choice. **The picker is gone with it**:
-it existed because only the owner could answer a question the hardware now answers itself.
+model — evidence, not a guess, so writing it does not override a choice. **The model picker is gone
+with it**: it existed because only the owner could answer a question the hardware now answers itself.
+
+**Which *strap* is connected is the same kind of stored choice, one layer over, and the two rules
+that make it safe are not the model map's.** `UserDefaultsStrapSelectionRepository` keeps one
+`StrapSelection` — the per-central peripheral identifier plus the advertised name — under
+`org.whoopsy.selectedStrap`; the name is load-bearing because it is the only fact left of a strap
+that is switched off, and the Device page draws it as an explicit *not in range* row rather than
+silently forgetting the choice. **A chosen strap that is absent is never replaced by one that is in
+range.** `StrapSelectionPolicy.connectTarget(preferredId:discoveredIds:)` returns the chosen id if it
+was heard and `nil` otherwise; the automatic scan keeps running on `nil` instead of adopting another
+band. The first link is recorded in `didConnect` and only when no choice exists — a record of what
+actually connected, not a guess, and deliberately not in `didDiscover`, where a strap that refuses
+the connect would be remembered anyway.
+
+**The absent row is about the radio's silence, not the app's knowledge.** A connected peripheral stops
+advertising, so reopening the Device page starts a discovery session that never hears the strap its
+own hero calls CONNECTED — and the absent row drew *Not in range* for it, with a footer insisting the
+app kept scanning. `DeviceViewModel.absentSelection` now treats a **held or forming** link on the
+chosen id (`connecting`, `connected`, `syncing`, `error`) as present; a `.disconnected` or `.scanning`
+current device still answers the row, because that is the state the row exists for. §14 pins all six
+arms.
+
+**A replaced strap's disconnect callback must not resurrect it, and that is the trap this feature
+introduces.** `selectStrap` installs the new peripheral into `connectedPeripheral` *before* cancelling
+the old link, and `didDisconnectPeripheral`/`didFailToConnect` return early unless the callback's
+peripheral is the one currently held. Without the identity guard the old link's disconnect would
+overwrite the new strap's state and issue a standing connect that brought the old one back —
+`intentionalDisconnect` cannot help here, because an explicit connect clears it. Because the old
+callback is now ignored, `selectStrap` itself must conclude a drain on the old link (`concludeDrain`,
+`.aborted`) and stop its keep-alive before cancelling; a drain whose disconnect callback is ignored
+would otherwise leave its continuation suspended forever. Discovery mode is the other half of the
+rule: `didDiscover` never adopts while the Device page's list is open, so a scan and a link can
+coexist, and only `didConnect`/`didDisconnectPeripheral` may describe the link.
 
 ## Column naming differs per table, and `CodingKeys` is the only thing that decides it.
 
@@ -839,6 +871,84 @@ hundred epochs over a thirteen-hour window, its hourly curve printing only the h
 night in between printed every hour. A night whose stillness comes only from the connected edges is a
 night whose span is the connected window — which is exactly the thirty-one-minute answer above.
 
+## A live extension must not require the stored value it exists to extend.
+
+**Measured 2026-11-21: a connected 5.0 MG with the Stress Monitor open captured nothing.** The page's
+live half anchored its five-minute grid on the first window of Home's already-computed `StressDay`, so
+a day Home had never produced one for — a fresh day, or any day whose strap started sending after Home
+loaded — left the anchor `nil`, `canScoreLive` false, and the tick loop returned before scoring once.
+The strip at the top of the page then recited a stale requirement (*"at least three prior days"*), which
+had stopped being true when the recent-baseline fallback landed and which read as a permanent absence.
+
+**The fix is to establish the origin rather than inherit it.** The analyzer buckets from the first
+sample of the day's waking window, not from a stored window, so `StressLiveViewModel.resolveAnchor` asks
+the repository for the first sample at or after that window's start and uses it as the grid's origin.
+The first score still waits for the gates — at least `StressMonitor.minimumRRIntervals` intervals, a
+still wrist, a heart rate — and on a day with no personal baseline the recent reference needs twelve
+windows, so the first hour is a warm-up; the page now distinguishes *listening* from *measured
+nothing* instead of conflating them. The rule generalises: **a live extension seeded from a stored value
+must be able to reconstruct that value's origin itself**, or it is dead exactly when nothing is stored,
+which is the state it exists to fill. The same change gave the live half three capture lines —
+`STRESS live anchor`, `STRESS live refused` (with its sample, interval and motion counts) and
+`STRESS live no-samples` — because a tick that scored nothing otherwise leaves no evidence of which
+gate was empty. The page mirrors it in words: `StressDetailView.emptyMessage` distinguishes a past day
+with nothing measured, a live page waiting for the link, and the three refusals that name the missing
+input — a heart rate is not the same thing as a heart rate with R-R intervals, and a blank chart cannot
+say which one arrived.
+
+**And the day was being scored without its motion fallback, which is the quieter half of the same
+afternoon.** `AnalyzeStressUseCase`'s initializer keeps `motionRepository` optional "so every
+existing fixture keeps working", and `DIContainer` omitted it. Live samples carry no accelerometer —
+`0x2A37` and packet 40 have a heart rate and R-R and no motion lane — so the stillness gate had
+nothing to read and every one of sixteen buckets was refused `notResting` while **six still epochs at
+1.019 G sat in `motionEpochs`**. The live half was wired correctly, which is what made the two halves
+disagree: the page could read motion the analyzer could not. The fix is the one line in `DIContainer`,
+and §6 now asserts `AnalyzeStressUseCase.hasMotionFallback` on the container's own instance, so a
+future omission is a failing assertion rather than a blank monitor. The general rule is in
+`CLAUDE.md`: a defaulted dependency that only fixtures omit is a capability a build can lose in
+silence.
+
+## A just-works bond can complete after the write that started it fails — that is a race, not a refusal.
+
+**Measured 2026-11-21 on a 5.0 MG.** The app writes `CLIENT_HELLO` to `FD4B0002` with response as
+the first move of a connect. On this link the write came back `insufficientAuthentication` 0.36 s
+after it was issued, and `bluetoothd`'s own log shows `Pairing completed` **0.22 s after that
+callback**. iOS completes just-works pairing asynchronously, so the protected attribute's write can
+be refused before the bond its own write triggered exists; the failure is the start of the pairing,
+not a verdict on it. The old code treated its one write as the whole answer, cleared its waiting
+flag, and left the strap's producers unarmed for the life of the link — a live heart rate on screen,
+zero drains and no R-R intervals behind it.
+
+**The repair has two halves, because either arrival order is possible.** A bond-refused write
+(`insufficientAuthentication`/`insufficientEncryption`) schedules a bounded retry of the hello —
+two seconds, three attempts — and **any later confirmed write that succeeds on a 5.0/MG whose
+connect pass has not run is treated as proof the bond is up**: it arms the pass and subscribes the
+deferred notifications. The second is what a drain's confirmed `GET_DATA_RANGE` hits, and it is why
+a reconnect was already enough to cure the symptom — the bond persists, so the next link's hello is
+written on an encrypted link. If pairing still refuses, the community reference's recovery is to put
+the strap into pairing mode by tapping it until the LEDs flash blue.
+
+**The live heart rate is the misleading half.** `0x2A37` works unbonded and on this strap carries no
+R-R intervals (`bytes=2`, `rrIntervals=0`), while packet 40's intervals, the IMU and the flash drain
+are all behind the bond. "Connected and showing a heart rate" says nothing about whether the
+proprietary path is up; the `handshake acknowledged`/`not acknowledged` pair and `Connect pass sent`
+are the lines that answer it.
+
+## A defaulted dependency that only fixtures omit can silently disable a production path.
+
+`AnalyzeStressUseCase.init` takes `motionRepository` with a default of `nil`, so the fixtures that
+only need the sample path can omit it — and `DIContainer` omitted it too. Nothing warned: the analyzer
+compiled, ran, and refused every live-only window `notResting`, because live samples carry no
+accelerometer and the epochs that could have said the wrist was still were never handed to it. The
+symptom was a Stress Monitor that never scored over a database holding six still epochs at 1.019 G for
+the bucket it refused.
+
+**The default is right for a fixture and wrong for a build**, and the type of the default — `nil`
+meaning "no fallback" — makes the two indistinguishable. The repair is one argument in `DIContainer`
+plus §6's assertion on `hasMotionFallback`, which reads the container's own instance rather than a
+hand-built analyzer. The rule generalises: a defaulted dependency whose default is only correct in
+tests must be asserted at the composition root, or made a required argument.
+
 ## A page that recomputes on open must draw the stored row first, and bound how often it recomputes.
 
 **Two faults in one shape, measured 2026-10-27 on the ring pages.** The Recovery page recomputed today's
@@ -1015,9 +1125,13 @@ The same trap has a second form: **an empty `HISTORY_END` is the end of the buff
 
 `ActivityEditDraft.applying(to:)` rebuilt a `WorkoutSession` from a list of fields it named, and the list omitted `offlineRegionID` and `offlineRegionCenter`. Every save through `EDIT ACTIVITY` therefore wrote `nil` for both — silently wiping a downloaded offline map region on an edit that touched only a name — and the page fell back to Apple's map, which looks like a design choice rather than a deletion. **The bug is the shape, not the two fields**: a hand-written pass-through is safe only while it is exhaustive, and nothing makes it exhaustive except reading every property of the entity each time one is added. When an entity gains a field, every rebuild site is a place the field can be lost. The fix here is explicit pass-throughs for both columns, pinned in §25 with a session that carries a region through an untouched edit; the general fix is to prefer a copy-with-changes (`var` copy) over a constructor that enumerates, where the entity's shape allows it. §25 also asserts the same constructor keeps the rating.
 
+**The routes list's `Entry` is the same shape in a smaller place.** `ActivityRoutesViewModel.update(_:)` rebuilt the row through the `Entry` initialiser, whose `difficulty` defaults to `nil`; an edit from the detail page that changed only a name or the rating therefore dropped the row's `zone x.x` figure and sorted the session last under `HARDEST` until the page was reloaded. The update now carries the existing row's difficulty across — an edit is not a re-measurement — and §19 pins a scored session through `update(_:)`.
+
 ## A sync upsert can erase a local-only user field.
 
 `workouts.rpe` is the session rating the user typed, and it is deliberately **not on the wire** — the record→row conversion passes `nil`. The sync's write path is the same `writeWorkout` as the live one, so the first upload followed by the first download of a session would have replaced the rating with `nil`, and the user's own answer would vanish with a green build and no log line. **There is no clear path for a rating, so a `nil` in a synced row cannot mean "clear"** — it means the sender does not carry the field. `writeWorkout` therefore keeps the stored `rpe` whenever the incoming record has none, and §25 drives a rated session through `saveSyncWorkoutRows` to prove it survives while the measured fields update. The same pattern applies to any future local-only column holding user-authored data: the sync writes the columns it carries, and the ones it does not must be preserved rather than defaulted.
+
+**The receptive inactivities' energy tags are the second instance, and they were being erased.** `energy_point`/`energy_direction` (`v43`) are local-only, and `saveSyncReceptiveInactivityRows` built each record from the wire row with both NULL — an INSERT-or-REPLACE that silently cleared them on any RESTORE or launch repair. The upsert now carries the existing row's two columns over (`ReceptiveInactivityRecord(_:preservingLocalFieldsOf:)`); a row the phone has never seen still inserts NULL, and every wire field is still the arriving row's. §22 drives a tagged entry through the sync save and asserts the note updates while both tags survive. The profile takes the opposite route for the same reason: `RestoreFromCloudUseCase` refuses to overwrite a profile at all, because its local fields are not separable from the row's identity.
 
 ## A radio that is turned off does not deliver a disconnect, and the link state must be moved by the state callback.
 
@@ -1035,7 +1149,7 @@ measured consequence here was a reconnect on 2026-10-24 that fired the auto-drai
 because the request never left — the handshake that arms it had been skipped.
 
 
-## A night too short to be a night is provisional
+## A night too short to be a night is provisional, and so is one whose own evidence stopped at its end
 
 **Measured 2026-10-31.** A foreground at 08:06 classified a night from a window whose samples stopped
 at 00:06 — an hour of stillness before bed, closed by the movement of getting into it. The analyzer was
@@ -1050,6 +1164,22 @@ grace, whatever the wake verdict says, and the analyzer's own rule — first qua
 closes — then answers with the real night. It converges in one pass, because that night is long and
 this branch stops firing. The morning-churn rule is untouched: a long night trimmed at a wake is still
 final.
+
+**The floor is a duration, and that leaves a longer fragment with no way back.** `DrainCoordinator`
+drains and classifies on every `.connected` transition and every foreground, so a classification can
+run mid-night. The `endedAtDataEdge` branch is no help there: it reads the epochs *after* the stored end,
+and a stir inside the ten-minute grace is indistinguishable from a wake, so the row records `false` and
+the two-hour floor is the only re-entry. A three-hour fragment therefore stays three hours however much
+of the night the morning drain later delivers.
+
+**The discriminator is the row's own watermark, which `v37` already stores.** Input **continuing** past
+the night's end is a wake the classifier saw; input **stopping** at the end is the edge of what it had.
+`SleepReclassification.endedAtItsOwnEvidenceEdge` asks that second question with the same grace as its
+tolerance, and `isOwed` reopens a night that answers it. A row classified mid-night reopens on the next
+input and the re-classification ends at the real wake, whose watermark is hours later, so it converges
+in one pass. The comparison is two-sided: a watermark hours *after* the end is the opposite fact, and a
+one-sided test would call every later instant an edge. §13 pins both sides — the edge reopens, two
+further hours of input do not.
 
 **Residual:** the re-classified night opens at the pre-bed stillness (22:48), so its onset is early by
 about an hour on a night whose owner sat still before bed. That is the onset detector's own limit, not
@@ -1116,6 +1246,17 @@ before the transform, and `nil` rather than `0` when the trace is constant or to
 **The pacer still runs with no strap.** The breath cue needs no sensor; the gauge says `NO LIVE HEART
 RATE` rather than drawing a zero, which is the same rule as every other absence in this repo.
 
+**A scene pause must move every clock the session measures with — and stop the sample window.** The
+pacer keeps three origins: the session clock, the current hold, and the cycle the measured target
+rate is derived from. A lock/resume used to shift the first two only, so a cycle that spanned a lock
+included the away time, `measuredTargetHz` fell far too low, and the coherence band was centred on a
+frequency the reader was not breathing at. The resume now shifts `cycleStartedAt` by the same away
+time, the phase loop **holds** while paused rather than advancing in the background, and the beat
+window refuses samples while paused — a beat stamped against the pre-shift clock would sit ahead of
+every sample after it, breaking the monotonic time axis `ResonanceCoherenceMath.coherence`
+interpolates over. The session-end check is paused too: the clock is what pauses, so the end must
+wait for the resume.
+
 ## A guided session's second figure is the last night's, not a live one, and its composite is absent when either half is
 
 The cool-down session was specified with two telemetry figures: resting heart rate decay, and an
@@ -1137,3 +1278,137 @@ statements about one session, and the entry already has a note and a start time;
 figures per row would be a table for one screen's history that nothing reads yet. So the summary is
 appended to the note (the reader's own dump follows it) and `started_at` takes the session's opening
 instant, and `SAVE` on the sheet below is still the only writer.
+
+## A sync row's field is not a field that leaves the phone until the record→row copy names it
+
+The receptive sync row carries `pulseHz`, and the record→row conversion beside it is **hand-written**,
+one line per field, exactly as every other mapper in this app is. `pulse_hz` was added to the record,
+the row type, the DTO and the D1 table, and **the one line between the record and the row was missed**:
+`ReceptiveInactivityRecord.syncRow` copied id, date, name, note and start and stopped, so a reading
+saved on an entry was written to SQLite and never sent, and a row arriving from a sync came back with
+NULL. Nothing failed — the wire schema accepts a null rate — which is the same shape every silent
+drop takes here.
+
+**The fix is the assertion.** The suite now reads the sync's own public path
+(`syncReceptiveInactivityRows(from:to:)`) after saving an entry with a reading, so the copy is pinned
+by a value rather than by its type. A field can be present on all four types and still not move.
+
+**The complementary rule is the one the energy tags exist to demonstrate**: a column no wire carries is
+one the row type has **no field for at all**, so the drop is a compile-time absence rather than a line
+someone can forget. `energy_point` and `energy_direction` (`v43`) are that shape — local-only, read by
+the sheet and by nothing else — while `pulse_hz` is a value that must cross, and it now does.
+
+## The sync's availability mark has no reader: an unfetched day draws as the ordinary dash
+
+`SyncStatus` was built so a cloud read that could not reach the database would say *a connection is
+needed* rather than *you did not measure this* — the fabrications this repo forbids include presenting an
+unanswerable question as an empty measurement. The decorators write the mark on `.unreachable`
+(`markUnavailable`), clear it on a successful read (`clear`), and the suite asserts every arm.
+
+**Nothing on the other side reads it.** No file under `Presentation/` names `SyncStatus`, and
+`unavailableDays()` has only the test runner as a caller. So a day that could not be fetched is drawn
+exactly like a day the app never measured: a dash. The mark is correct and the sentence it exists for is
+never shown, which is the worse half of the trap — the write half looks implemented, is tested, and
+passes every build.
+
+**Two ways out, and the choice is a design decision rather than a bug fix.** Wire the two day screens to
+`unavailableDays()` and draw the connection note beside the dash; or delete the mark and state plainly
+that an unreachable day is an absent day. What must not happen is the middle state pretending to be the
+first.
+
+## A blood-pressure estimate is not a cuff reading, and three calibration mornings cannot validate a slope
+
+The Health tab's Blood Pressure Insights card draws `118/76 (EST.)` beside a `± 10/6` bar. **The only
+measured number on that card is the cuff reading the owner typed in.** The estimate is this app's own
+model reading the night's stored resting rate through a line fitted to the owner's cuff mornings —
+there is no blood-pressure value on the BLE link, the 5.0's flash banks no optical record, and the
+vendor computes its own figure on its servers and does not write it to Apple Health.
+
+Four rules hold that apart, and each is a way the card can lie:
+
+- **Three distinct paired mornings are the floor, and a "pair" is one morning, not one reading.** A
+  reading pairs with the `recoveries` row for `startOfDay(measuredAt)` — never the day before or
+  after — and only when that row has a measurement and a positive resting rate. Three readings in one
+  sitting are one pair; the later reading of a morning is the point. Pairing is recomputed on every
+  read, never stored.
+- **The slope is a prior, not a finding.** Three points have one residual degree of freedom, so the
+  ridge prior keeps only a third of the fitted slope; the estimate is mostly the personal cuff mean
+  plus a small rate adjustment. Identical calibration rates refuse rather than drawing the mean.
+- **`± 10/6` is an expected error band, not a 95% confidence interval.** It is floored at the
+  uncalibrated cuffless literature's MAE, because a three-pair fit cannot justify anything tighter.
+  Never rename it a confidence interval in copy or docs.
+- **`TODAY'S ESTIMATE` reads today's row only.** Using yesterday's resting rate would put a yesterday
+  morning behind today's label; a day with no measured row draws the dash and says which absence it
+  is. A calibration older than 30 days is still drawn, marked stale, never silently refreshed.
+
+The table is local-only and not one of the seven synced resources, so a per-row delete cannot be
+resurrected by a sync read — and the day purge deliberately leaves it alone, because a cuff reading is
+the calibration input and cannot be re-derived from a sample window.
+
+## An ECG from Apple Health is Apple's classification, and a beat-interval check is not an ECG
+
+The Heart Screener card has two sources that must never be spoken of as one. **An Apple Health ECG is
+a real ECG with Apple's own classification** — `sinusRhythm`, `atrialFibrillation`, four inconclusive
+arms — read through `HealthKitElectrocardiogramRepository` and stored nowhere; the app does not
+request the voltage samples and does not classify the waveform. **The strap's beat-interval check is
+not an ECG**: it summarizes `biometric_samples.rrIntervalsMs` (RMSSD, pNN50, the share outside the
+20 % neighbour rule, intervals over two seconds) and cannot name a rhythm or an arrhythmia.
+
+Four rules hold the line:
+
+- **Never label the R-R check as an ECG.** The card's fallback title is `BEAT INTERVAL CHECK`, and its
+  caption says it cannot diagnose a rhythm. A figure from intervals presented under "ECG" is the
+  fabrication this card exists to avoid.
+- **The ECG read scope is part of the HealthKit consent, and its absence is invisible.** HealthKit
+  never discloses read permission, so "no ECG in Apple Health" and "the ECG scope was denied" are the
+  same `nil`. The card must not claim the user has no ECG.
+- **The check reads a bounded strip, not a whole night.** The last **30 minutes** of the newest stored
+  night within seven days, then the last 30 minutes when there is none — and the card prints the
+  strip's length and beat count. A full night is ~28,800 rows read on every Health-tab appearance and
+  foreground; thirty minutes is ~1,800 beats, far past the 60-interval floor, and the read is the
+  narrow `getRRRuns` (two interval columns and a timestamp) rather than a full sample per row. A
+  day's strip is still not a night and must not read as one.
+- **The strap's own ECG is still not implemented, and the reference's classifier bytes do not change
+  that.** `PROTOCOL_ECG.md` documents commands 123–127/139, packet 43/47 layouts 16/17 and their
+  offsets, and states that the workflow and calibration are unverified on hardware, the sample rate
+  and voltage scale unresolved, and the classifier fields to have **no established diagnostic
+  interpretation**. A rhythm verdict computed from them would be invention.
+
+The check's arithmetic has its own two gotchas: runs are per notification and are **never stitched**
+(the seam is not a beat — `HeartRateVariabilityMath` carries the argument), and the 60-interval /
+20-difference gates make a check `nil` rather than letting a handful of beats produce a figure.
+
+## A route's distance is a sum of GPS noise, and jitter is not a walk
+
+A route's length used to be `Σ haversine(consecutive fixes)`. **A phone standing still still reports
+fixes**, and `distanceFilter = 5` delivers each one as the estimate wanders — so the sum counted the
+wander as distance, and a walk came back longer than its owner took. The overestimate is largest for
+walking, where the real speed is close to the noise, and it is why choosing the offline map looked
+like it was inflating the distance: both map choices record the route, and both were summing noise.
+
+Two independent rules now hold the figure down, and both are needed:
+
+- **The capture gate.** `RouteFixGate` refuses a fix whose `horizontalAccuracy` is negative (CoreLocation's
+  own "invalid") or worse than **20 m**, and refuses a fix whose known speed is below **0.4 m/s** after the
+  first one. The first fix is exempt so the offline map can centre its download while the user stands
+  still choosing a map — that exemption is load-bearing, not a convenience. The rule lives in `Core`
+  because the runner must not build a `CLLocationManager`.
+- **The measured length.** `RouteDistance.pathMeters` simplifies the path with **Douglas–Peucker at
+  5 m** before summing, so a wander smaller than one GPS error is folded into the line it belongs to
+  while a real corner — a switchback of hundreds of metres — is kept. **The stored points stay raw**:
+  the map draws every fix and the ordering assertions pin that array; only the number is measured over
+  the fitted path. The card and the Live Activity both call this one function, so they cannot disagree.
+
+**The list and the detail page are the same rule, and they were not.** `ActivityRoutesViewModel` now
+calls `RouteDistance.pathMeters` through one private helper, from both `load()` and `update(_:)`; it
+used to call the raw `meters` sum, so the same jittered walk read longer in the Activity Routes list
+than on the `ActivityDetailView` page it opened — and the row a reader tapped changed its figure on
+the way in. §19 drives one jittered session through both surfaces and asserts the two distances are
+equal and both are below the raw sum. A future call site must go through the helper rather than
+reaching for the primitive.
+
+**What it cannot fix.** A gross GPS teleport in a route recorded before this change is still in the
+stored points (no accuracy column exists to judge it), and an existing route's distance is recomputed
+over the simplified path rather than rewritten. A genuine sharp corner tighter than five metres is
+smoothed — that is the deliberate tolerance, not a bug. Do not reintroduce a second distance rule, and
+do not sum the raw array for a screen.

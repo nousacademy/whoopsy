@@ -42,6 +42,30 @@ public struct HealthQuantitySample: Sendable, Equatable {
     }
 }
 
+/// One ECG record, flattened out of HealthKit's object graph.
+///
+/// The classification is **Apple's own**, not this app's inference: `HKElectrocardiogram` arrives
+/// already classified by the watch that recorded it. This app reads the classification and the date
+/// and computes nothing from the waveform — it does not even request the voltage samples.
+public struct HealthElectrocardiogram: Sendable, Equatable {
+    public let classification: ElectrocardiogramReading.Classification
+    public let averageHeartRate: Double?
+    public let start: Date
+    public let end: Date
+
+    public init(
+        classification: ElectrocardiogramReading.Classification,
+        averageHeartRate: Double?,
+        start: Date,
+        end: Date
+    ) {
+        self.classification = classification
+        self.averageHeartRate = averageHeartRate
+        self.start = start
+        self.end = end
+    }
+}
+
 /// Sleep stages, mapped down to the four the app models plus the in-bed envelope.
 public enum HealthSleepStage: String, Sendable, CaseIterable {
     /// The `inBed` envelope. Overlaps every other stage and must be excluded from stage totals.
@@ -98,4 +122,20 @@ public protocol HealthStoreClient: Sendable {
     ) async throws -> [HealthQuantitySample]
 
     func sleepSegments(from start: Date, to end: Date) async throws -> [HealthSleepSegment]
+
+    /// The newest ECG Apple Health holds, or `nil` when there is none — or when read access for the
+    /// ECG type was never granted, which HealthKit does not disclose.
+    ///
+    /// **A requirement with a default, not an extension-only convenience.** A method declared only in
+    /// an extension loses to that default through an existential, which is the trap `CLAUDE.md`
+    /// records; declaring it here makes the real client's implementation the witness.
+    func latestElectrocardiogram() async throws -> HealthElectrocardiogram?
+}
+
+extension HealthStoreClient {
+    /// A store that cannot serve ECGs — the preview client, the fixture stores and every spy — says
+    /// so with an absence rather than inventing a classification.
+    public func latestElectrocardiogram() async throws -> HealthElectrocardiogram? {
+        nil
+    }
 }

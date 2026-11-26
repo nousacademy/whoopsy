@@ -631,6 +631,63 @@ enum SleepViewModelTests {
                     + "\(String(describing: afterDayChange.score)))")
         }
 
+        // ── A past day with no row is classified on open ──────────────────────────────────────────
+        //
+        // `RefreshNightsUseCase` classifies at most three of a drain's newest days, and its own doc
+        // says the older nights are "the sleep page's job, which classifies on open". The page
+        // refused every day but today, so a night older than the cap stayed a dash for good. The
+        // analyzer takes its morning as an argument and reads that day's 9 PM → 10 AM window, so a
+        // past night is exactly as classifiable as this morning's — and with no stored row there is
+        // nothing here for the read path to overwrite.
+        do {
+            let db = LocalDatabaseManager(inMemory: true)
+            let sleeps = GRDBSleepRepository(db: db)
+            let calendar = Calendar.current
+            let today = Date().startOfDay
+            let pastDay = calendar.date(byAdding: .day, value: -4, to: today)!
+            let window = AnalyzeSleepUseCase.readWindow(for: pastDay, calendar: calendar)
+
+            // Two hours of a still wrist at 50 bpm, one sample a second: enough for the 30-minute
+            // resting-rate floor and for a qualifying ten-minute run, with **no motion epoch at all**
+            // — the sample spine is this night's only stillness evidence.
+            let samples = (0..<(2 * 3600)).map { second in
+                BiometricSample(
+                    timestamp: window.from.addingTimeInterval(Double(second)),
+                    heartRate: 50,
+                    accelerometerX: 1.0, accelerometerY: 0, accelerometerZ: 0)
+            }
+            let store = OvernightBiometricStore(samples: samples)
+            let page = await MainActor.run {
+                SleepViewModel(
+                    analyze: AnalyzeSleepUseCase(
+                        biometricRepository: store,
+                        sleepRepository: sleeps,
+                        strainRepository: GRDBStrainRepository(db: db),
+                        userProfileRepository: GRDBUserProfileRepository(db: db),
+                        motionRepository: FixtureMotionEpochRepository()),
+                    repository: sleeps,
+                    napRepository: GRDBNapRepository(db: db),
+                    biometricRepository: store,
+                    analyzeSleepStress: AnalyzeSleepStressUseCase(biometricRepository: store),
+                    userProfileRepository: GRDBUserProfileRepository(db: db))
+            }
+
+            await page.load(for: pastDay)
+            let drawn = await MainActor.run { page.session }
+            let stored = try await sleeps.getSleepSession(for: pastDay)
+            assertTest(
+                drawn != nil && stored != nil,
+                "A past day with no stored row is classified when its page opens, so a night older "
+                    + "than the drain's three-day cap is not a permanent dash "
+                    + "(drew \(drawn == nil ? "nothing" : "a night"), stored "
+                    + "\(stored == nil ? "nothing" : "a row"))")
+            assertTest(
+                stored?.startTime == window.from,
+                "…into that day's own 9 PM → 10 AM window rather than this morning's: the analyzer "
+                    + "is asked for a morning and reads the night before it "
+                    + "(start \(stored.map { $0.startTime.description } ?? "nil"))")
+        }
+
     }
 }
 

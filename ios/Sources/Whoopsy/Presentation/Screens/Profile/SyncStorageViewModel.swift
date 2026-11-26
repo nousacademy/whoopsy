@@ -31,9 +31,10 @@ import SwiftUI
 /// still reports how much moved and in which direction, which is the *report* rather than the verb.
 ///
 /// **`syncStatus` is deliberately not a dependency.** The marking that a read had to fall back to the
-/// phone's copy is written by the routing decorator and drawn by `RecoveryDetailView` and
-/// `HomeDashboardView` — the two screens that show a *day*. This pane shows no day, so a dependency here
-/// would be an object nothing on it could read.
+/// phone's copy is written by the routing decorators for a *day*, and a pane that shows no day has
+/// nothing to read it with. **Nothing on screen reads it today** — `unavailableDays()` has only the
+/// suite as a caller — so the mark is recorded and the sentence it exists for is not yet drawn; see the
+/// `SyncedResource` gap recorded in `docs/GOTCHAS.md`.
 @MainActor @Observable public final class SyncStorageViewModel {
 
     /// What the pane draws: where data goes, and how much of it a run would send.
@@ -132,20 +133,39 @@ import SwiftUI
         "Fills this phone from the database: the last 30 days of all seven resources. A day this "
         + "phone already holds is replaced by the database's copy."
 
+    /// This phone's storage per resource, in bytes — the figure on each `SYNCED RESOURCES` tile.
+    ///
+    /// **Empty until the pane loads, and the tiles draw a dash rather than a zero for it**, which is
+    /// the absence rule the rest of the app keeps: a failed or unfinished measurement is not an empty
+    /// table. The dictionary is local-only; the destination beside each figure is `destination`, and
+    /// the two answer different questions — what is held here, and where the next write goes.
+    public private(set) var byteSizes: [SyncedResource: Int64] = [:]
+
+    /// The bytes `biometric_samples` occupies, or `nil` before the pane has measured them.
+    ///
+    /// **The one table on the pane that is not a `SyncedResource`.** It is reported beside the seven
+    /// because it is usually the largest thing on the phone, and it is never sent — the tile's own
+    /// badge says `LOCAL` whatever the destination is, and that is a fact about the table rather than
+    /// about the switch.
+    public private(set) var biometricSamplesBytes: Int64?
+
     private let engine: SyncEngine
     private let keyStore: any SyncKeyStore
     private let restore: RestoreFromCloudUseCase?
+    private let sizes: MeasureSyncResourceSizesUseCase
 
     public init(
         engine: SyncEngine,
         keyStore: any SyncKeyStore,
         restore: RestoreFromCloudUseCase? = nil,
-        missingCloudKey: String?
+        missingCloudKey: String?,
+        sizes: MeasureSyncResourceSizesUseCase
     ) {
         self.engine = engine
         self.keyStore = keyStore
         self.restore = restore
         self.missingCloudKey = missingCloudKey
+        self.sizes = sizes
     }
 
     // MARK: - What the pane draws
@@ -178,6 +198,14 @@ import SwiftUI
     /// under, and then draw it on a pane whose whole content is the sentence saying there is none.
     public func load() async {
         settings = await engine.settings()
+        // **Counted before the key is read**, and for a reason that is not ordering taste: the key's
+        // read mints and stores one on a configured build, so a pane that counted afterwards would
+        // still be counting a table nobody has touched. The figures are local either way, which is why
+        // the count happens on both arms — an unconfigured build still holds rows.
+        if let measured = try? await sizes.execute() {
+            byteSizes = measured.resources
+            biometricSamplesBytes = measured.biometricSamples
+        }
         hasLoaded = true
         guard isCloudConfigured else { return }
         await readKey()
@@ -248,6 +276,11 @@ import SwiftUI
             case nil:
                 status = Self.restoredSentence(report)
             }
+            // A restore writes rows into these tables, so the tiles are stale the moment it returns.
+            if let measured = try? await sizes.execute() {
+                byteSizes = measured.resources
+                biometricSamplesBytes = measured.biometricSamples
+            }
         } catch {
             status = "The restore could not run. " + error.localizedDescription
         }
@@ -293,6 +326,13 @@ import SwiftUI
             status = error.localizedDescription
         }
         settings = await engine.settings()
+        // A run does not add local rows on the upload arm, but it re-reads settings and the pane is
+        // live for the duration — re-measuring costs one `dbstat` pass and keeps the figures honest on
+        // the arm where a restore is what moved them.
+        if let measured = try? await sizes.execute() {
+            byteSizes = measured.resources
+            biometricSamplesBytes = measured.biometricSamples
+        }
         isSyncing = false
     }
 

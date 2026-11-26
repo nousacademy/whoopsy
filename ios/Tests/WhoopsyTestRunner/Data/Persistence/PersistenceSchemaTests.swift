@@ -13,18 +13,20 @@ enum PersistenceSchemaTests {
         // Every table the repositories query must exist. `strains`, `user_profiles` and
         // `biometric_samples` previously had no migration at all, so this is the regression guard.
         let tables = (try? await db.existingTableNames()) ?? []
-        // **Two of the seven are id-keyed and five are `date`-keyed**, and the split is the day-key rule
-        // rather than a preference: a day holds one recovery, one sleep and one strain, so those three
-        // are primary-keyed on the snapped `date`; a day can hold several naps and several receptive
-        // activities, so those two are keyed on an `id` with `date` an ordinary indexed column. `naps`
-        // is `v11`'s table and `receptive_inactivities` is `v21`'s — see §14 and §20 for why.
+        // **Three of the eight are id-keyed and five are `date`-keyed**, and the split is the day-key
+        // rule rather than a preference: a day holds one recovery, one sleep and one strain, so those
+        // three are primary-keyed on the snapped `date`; a day can hold several naps, several
+        // receptive activities and several cuff readings, so those three are keyed on an `id` with
+        // `date` (or, for a cuff reading, `measured_at`) an ordinary indexed column. `naps` is
+        // `v11`'s table, `receptive_inactivities` is `v21`'s and `blood_pressure_readings` is `v44`'s
+        // — see §14 and §20 for why.
         //
         // The sweep is a list rather than a count on purpose: it fails on a table that was *renamed*,
         // which is the shape a new migration takes here (`receptive_inactivities`, not
         // `receptive_activities` — the card's word, not the row type's).
         for expected in [
             "recoveries", "sleeps", "strains", "user_profiles", "biometric_samples", "naps",
-            "receptive_inactivities",
+            "receptive_inactivities", "blood_pressure_readings",
         ] {
             assertTest(tables.contains(expected), "Migration created table '\(expected)'")
         }
@@ -339,6 +341,26 @@ enum PersistenceSchemaTests {
 
             firstConsumer.cancel()
             secondConsumer.cancel()
+        }
+
+        // The fourth table a purge deliberately leaves alone, and the only one that is a measurement
+        // the owner took rather than a note: a cuff reading is the blood-pressure estimate's
+        // calibration input and cannot be re-derived from any sample window.
+        do {
+            let purgeDB = LocalDatabaseManager(inMemory: true)
+            let purgedReadings = GRDBBloodPressureRepository(db: purgeDB)
+            try await purgedReadings.save(
+                BloodPressureReading(
+                    id: "purge", measuredAt: wallClock, systolic: 120, diastolic: 80))
+            _ = try await purgeDB.purgeMeasuredDays(from: day, to: day)
+            let survived = try await purgedReadings.readings(
+                from: .distantPast, to: .distantFuture)
+            assertTest(
+                survived.count == 1,
+                "A day purge leaves the owner's cuff reading alone — it is not a measurement a "
+                    + "scorer can re-derive (surviving rows: \(survived.count))")
+        } catch {
+            assertTest(false, "The purge/BP survival check threw: \(error)")
         }
 
         // The arm the app actually launches on. Every block above opens an in-memory database, and

@@ -142,6 +142,26 @@ enum ActivityRouteAndOfflineMapTests {
                     + "straight line (\((dogleg?.distanceMeters ?? 0).formattedOneDecimal()) m over "
                     + "\((endToEnd?.distanceMeters ?? 0).formattedOneDecimal()) m)")
 
+            // **A standing phone's jitter is not a walk.** The stored path is still every fix — the
+            // map draws it and the ordering assertions pin it — but the *measured* length folds a
+            // sub-five-metre wander into the line it belongs to, so the cluster contributes the
+            // distance of the line it sat on rather than the sum of its zigzags.
+            var jitteredPoints: [WorkoutRoutePoint] = [fix(51.5000, -0.12, at: 0)]
+            for index in 0..<40 {
+                let wobble = 0.00004 * (index.isMultiple(of: 2) ? 1.0 : -1.0)  // ≈ 4.4 m
+                jitteredPoints.append(fix(51.5000 + wobble, -0.12, at: Double(index + 1) * 5))
+            }
+            jitteredPoints.append(fix(51.5090, -0.12, at: 41 * 5))  // ≈ 1 km north
+
+            let jittered = ActivityRoute(points: jitteredPoints)
+            assertTest(
+                jittered?.points.count == jitteredPoints.count,
+                "The stored path keeps every fix — only the measured length is fitted")
+            assertTest(
+                (jittered?.distanceMeters ?? 0) > 900 && (jittered?.distanceMeters ?? 0) < 1_010,
+                "…and the jitter cluster adds nothing to it: the walk is about a kilometre, not the "
+                    + "sum of forty wobbles (\((jittered?.distanceMeters ?? 0).formattedOneDecimal()) m)")
+
             // MARK: The frame
 
             // A path that covered no ground at all is framed at the floor rather than at a zero-height box,
@@ -1086,5 +1106,219 @@ enum ActivityRouteAndOfflineMapTests {
                 "…and neither does a centre with no region: both halves of the row are required, exactly as "
                     + "they are for the renderer's own gate")
         }
+        // MARK: - The routes page's own rules
+
+        // The page's window and its two ends are constants rather than literals in a `body`, so the
+        // runner can see them: a year is the read's bound, and the distance's threshold is the same
+        // metres-below-a-kilometre split the activity page's route card uses.
+        assertTest(
+            ActivityRoutesViewModel.windowDays == 365
+                && !ActivityRoutesViewModel.emptyMessage.isEmpty,
+            "The routes page reads a year and says so when the year is empty "
+                + "(\(ActivityRoutesViewModel.windowDays) days)")
+        assertTest(
+            ActivityRoutesViewModel.distanceText(meters: 640) == "640 m"
+                && ActivityRoutesViewModel.distanceText(meters: 1_230) == "1.23 km"
+                && ActivityRoutesViewModel.distanceText(meters: 0) == ActivityFigure.dash,
+            "…and a row's distance is metres below a kilometre, kilometres above it, and a dash for a "
+                + "path with nothing to measure "
+                + "(\(ActivityRoutesViewModel.distanceText(meters: 640)), "
+                + "\(ActivityRoutesViewModel.distanceText(meters: 1_230)))")
+
+        // MARK: - The routes page's filters
+
+        // **The two controls are the page and the read is one**, so what is asserted here is the
+        // ordering rule and the filter, on a database holding one long old route, one short new one and
+        // one session that recorded nothing. The unrouted session is the read's own gate — it must not
+        // appear as a row with no sketch — and the sort's tie-break is not exercised because two routes
+        // of exactly equal length are a fixture rather than something a real watch produces.
+        do {
+            let db = LocalDatabaseManager(inMemory: true)
+            let workoutRepository = GRDBWorkoutRepository(db: db)
+            let profileRepository = GRDBUserProfileRepository(db: db)
+            let biometricRepository = GRDBBiometricRepository(db: db)
+            // **Anchored on now, not on `ActivityDetailTests.anchor`.** That literal is 2023-11-14,
+            // which the page's one-year window deliberately excludes — so a fixture built on it would
+            // prove the read returns nothing rather than the filter it exists for.
+            let anchor = Date()
+
+            /// A run of `span` degrees of latitude, `daysAgo` before the anchor, named `name`, with
+            /// WHOOP's five band percents so `HARDEST` has a score that is not a sample read.
+            func routed(
+                _ name: String, daysAgo: Double, span: Double, zones: [Double]
+            ) -> WorkoutSession {
+                let start = anchor.addingTimeInterval(-daysAgo * 86_400)
+                return WorkoutSession(
+                    startedAt: start,
+                    endedAt: start.addingTimeInterval(1_800),
+                    strain: 8, averageHeartRate: 120, maxHeartRate: 150,
+                    route: [
+                        WorkoutRoutePoint(
+                            latitude: 51.50, longitude: -0.12, timestamp: start, heartRate: 100),
+                        WorkoutRoutePoint(
+                            latitude: 51.50 + span, longitude: -0.12,
+                            timestamp: start.addingTimeInterval(600), heartRate: 120),
+                    ],
+                    splits: [],
+                    activityName: name,
+                    hrZonePercents: zones)
+            }
+
+            // Three routed sessions, each one extreme of a different order: `longOld` is the longest
+            // and the oldest, `shortNew` the shortest and newest, `midEasy` sits between them on both
+            // and is the easiest. Their zone blocks are 3.0 / 4.5 / 1.2, so `HARDEST` is an order none
+            // of the other three produces.
+            let longOld = routed("Running", daysAgo: 3, span: 0.04, zones: [0, 20, 60, 20, 0])
+            let shortNew = routed("Walking", daysAgo: 1, span: 0.01, zones: [0, 0, 0, 50, 50])
+            let midEasy = routed("Cycling", daysAgo: 2, span: 0.02, zones: [80, 20, 0, 0, 0])
+            let unrouted = WorkoutSession(
+                startedAt: anchor.addingTimeInterval(-2 * 86_400),
+                endedAt: anchor.addingTimeInterval(-2 * 86_400 + 1_800),
+                strain: 5, averageHeartRate: 110, maxHeartRate: 130,
+                route: [], splits: [], activityName: "Running")
+            try await workoutRepository.save(longOld)
+            try await workoutRepository.save(shortNew)
+            try await workoutRepository.save(midEasy)
+            try await workoutRepository.save(unrouted)
+
+            let routes = await MainActor.run {
+                ActivityRoutesViewModel(
+                    repository: workoutRepository,
+                    biometricRepository: biometricRepository,
+                    userProfileRepository: profileRepository)
+            }
+            await routes.load()
+
+            let newest = await routes.entries.map(\.id)
+            assertTest(
+                newest == [shortNew.id, midEasy.id, longOld.id],
+                "The page opens newest first and a session with no path is not a row "
+                    + "(\(newest.count) rows)")
+
+            await routes.setSort(.longest)
+            let longest = await routes.entries.map(\.id)
+            assertTest(
+                longest == [longOld.id, midEasy.id, shortNew.id],
+                "…and `LONGEST` reorders the same rows by distance rather than re-reading the database")
+
+            await routes.setSort(.oldest)
+            let oldest = await routes.entries.map(\.id)
+            assertTest(
+                oldest == [longOld.id, midEasy.id, shortNew.id],
+                "…while `OLDEST` puts the earliest session first")
+
+            await routes.setSort(.hardest)
+            let hardest = await routes.entries.map(\.id)
+            assertTest(
+                hardest == [shortNew.id, longOld.id, midEasy.id],
+                "…and `HARDEST` orders by the zone block's weighted mean — the shortest route first "
+                    + "because its 4.5 beats the long one's 3.0 — an order none of the other three "
+                    + "controls produces (\(hardest.count) rows)")
+
+            let names = await routes.activityNames
+            assertTest(
+                names == ["Cycling", "Running", "Walking"],
+                "The activity control offers the window's own names, sorted "
+                    + "(\(names))")
+
+            await routes.setActivityFilter("Walking")
+            let walking = await routes.entries.map(\.id)
+            assertTest(
+                walking == [shortNew.id],
+                "…and choosing one filters to it, leaving the other activities' rows behind "
+                    + "(\(walking.count) rows)")
+
+            await routes.setActivityFilter(nil)
+            let all = await routes.entries.count
+            assertTest(
+                all == 3,
+                "…and clearing the chip puts every route back (\(all) rows)")
+
+            // ---- The list and the page must measure one route the same way ----
+
+            // **The list used the raw sum while the detail page used the fitted path**, so a walk
+            // with a standing phone's jitter read longer in the list than on the page it opened.
+            // This fixture is the pair the review found: forty sub-five-metre wobbles and a
+            // kilometre of real walking.
+            let jitterStart = anchor.addingTimeInterval(-0.5 * 86_400)
+            var jitterRoute: [WorkoutRoutePoint] = [
+                WorkoutRoutePoint(
+                    latitude: 51.5000, longitude: -0.12, timestamp: jitterStart, heartRate: 100)
+            ]
+            for index in 0..<40 {
+                let wobble = 0.00004 * (index.isMultiple(of: 2) ? 1.0 : -1.0)  // ≈ 4.4 m
+                jitterRoute.append(WorkoutRoutePoint(
+                    latitude: 51.5000 + wobble, longitude: -0.12,
+                    timestamp: jitterStart.addingTimeInterval(Double(index + 1) * 5),
+                    heartRate: 100))
+            }
+            jitterRoute.append(WorkoutRoutePoint(
+                latitude: 51.5090, longitude: -0.12,
+                timestamp: jitterStart.addingTimeInterval(41 * 5), heartRate: 100))
+            let jittered = WorkoutSession(
+                startedAt: jitterStart, endedAt: jitterStart.addingTimeInterval(600),
+                strain: 4, averageHeartRate: 100, maxHeartRate: 120,
+                route: jitterRoute, splits: [], activityName: "Trail")
+
+            try await workoutRepository.save(jittered)
+            await routes.load()
+            let jitteredEntries = await routes.entries
+            let listDistance = jitteredEntries
+                .first { $0.session.id == jittered.id }?.distanceMeters ?? -1
+            let detailDistance = ActivityRoute(points: jitterRoute)?.distanceMeters ?? -2
+            let rawDistance = RouteDistance.meters(
+                along: jitterRoute.map { (latitude: $0.latitude, longitude: $0.longitude) })
+            assertTest(
+                abs(listDistance - detailDistance) < 0.001,
+                "The list and the detail page measure one route the same way "
+                    + "(\(listDistance.formattedOneDecimal()) m vs "
+                    + "\(detailDistance.formattedOneDecimal()) m)")
+            assertTest(
+                listDistance < rawDistance - 100,
+                "…and the list measures the fitted path rather than summing jitter "
+                    + "(\(listDistance.formattedOneDecimal()) m over "
+                    + "\(rawDistance.formattedOneDecimal()) m)")
+
+            await routes.update(jittered)
+            let updatedEntries = await routes.entries
+            let updatedDistance = updatedEntries
+                .first { $0.session.id == jittered.id }?.distanceMeters ?? -1
+            assertTest(
+                abs(updatedDistance - detailDistance) < 0.001,
+                "…and `update(_:)` after an edit keeps the same fitted figure "
+                    + "(\(updatedDistance.formattedOneDecimal()) m)")
+
+            // **An edit is not a re-measurement**, so the entry's zone figure is carried across
+            // rather than defaulted to `nil` by the initialiser. Without this the `zone x.x` subtitle
+            // vanished and the session sorted last under `HARDEST` until the page was reloaded.
+            await routes.update(midEasy)
+            let updatedMid = await routes.entries.first { $0.id == midEasy.id }
+            assertTest(
+                abs((updatedMid?.difficulty ?? -1) - 1.2) < 1e-9,
+                "An update keeps the entry's zone figure rather than dropping it "
+                    + "(got \(String(describing: updatedMid?.difficulty)))")
+
+            // ---- The pencil ----
+
+            // **A rename is the whole session saved back with one field changed**, which is the shape
+            // that can silently drop a field — so the assertion reads the row back through the
+            // repository rather than trusting the view model's copy.
+            await routes.rename(shortNew.id, to: "  Hiking  ")
+            let renamed = try await workoutRepository.getWorkouts(
+                for: shortNew.startedAt.startOfDay).first { $0.id == shortNew.id }
+            assertTest(
+                renamed?.activityName == "Hiking"
+                    && renamed?.route.count == shortNew.route.count,
+                "Renaming a route saves the trimmed name and carries its path through unchanged "
+                    + "(\(String(describing: renamed?.activityName)), "
+                    + "\(renamed?.route.count ?? -1) points)")
+
+            let renamedNames = await routes.activityNames
+            assertTest(
+                renamedNames.contains("Hiking") && !renamedNames.contains("Walking"),
+                "…and the activity control offers the new name rather than the old one "
+                    + "(\(renamedNames))")
+        }
+
     }
 }

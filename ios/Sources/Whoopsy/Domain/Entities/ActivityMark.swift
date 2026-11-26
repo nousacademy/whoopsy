@@ -203,7 +203,7 @@ public enum ActivityMarkCatalog {
         // MARK: The receptive catalogue
         //
         // `ReceptiveInactivityCatalog`'s own names, keyed normalised like every entry above. **Three of its
-        // fourteen names are absent here on purpose** — `Meditation`, `QiGong` and `Breathwork` are the
+        // names are absent here on purpose** — `Meditation`, `QiGong` and `Breathwork` are the
         // catalogue's spelling of the three recovery activities already in the block above, so they
         // resolve to those entries and a second copy would be a second place for one phenomenon's mark to
         // be changed. `ReceptiveInactivityCatalogTests` sweeps the whole list through `mark(for:)`, which is
@@ -241,8 +241,23 @@ public enum ActivityMarkCatalog {
         // unlike the `figure.*` names above it carries no availability risk on the 17.0 floor.
         "crown opening": .single("hurricane"),
         "cool-down & baseline entry": .single("moon.zzz"),
+        // Hearing, and an organ rather than a waveform: `sound bath` already draws `waveform`, and the
+        // two names are different states (a thing received, a thing heard). `ear.fill` has existed since
+        // SF Symbols 2, well under the 17.0 floor.
+        "clairaudience": .single("ear.fill"),
+        // **A coordinate is a place aimed at rather than a body moving**, and `location.viewfinder` is a
+        // reticle over one — the session's whole subject is a target generated on the phone. The
+        // un-suffixed spelling is the name the session shipped under for an afternoon: a row saved
+        // then is still a row this app wrote, so it keeps the same glyph instead of the running figure
+        // the fallback would draw beside it.
+        "text-only srv training": .single("location.viewfinder"),
+        "text-only srv": .single("location.viewfinder"),
         "sound bath": .single("waveform"),
         "float": .single("water.waves"),
+        // The lower pole's practice: energy drawn down and stored rather than rising. `arrow.down.to.line`
+        // is a descent to a floor — the gesture the qigong figure draws from the hands and feet into the
+        // lower dantian — and it has existed since SF Symbols 2, well under the 17.0 floor.
+        "grounding": .single("arrow.down.to.line"),
         // `heat.waves` is iOS 17.0 — the deployment target exactly. A `sauna` symbol does not exist, and
         // the nearest alternatives (`flame.fill`, `thermometer.sun`) depict a fire or a reading rather
         // than the room.

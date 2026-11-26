@@ -224,9 +224,14 @@ public struct ActivityRoute: Equatable, Sendable {
 
     // MARK: - The path's length
 
-    /// The sum of consecutive great-circle distances, in metres.
+    /// The sum of consecutive great-circle distances over the **simplified** path, in metres.
+    ///
+    /// `RouteDistance.pathMeters` folds a sub-five-metre wander into the line it belongs to before
+    /// summing, which is what keeps a stationary phone's jitter from being counted as a walk. The
+    /// stored points stay raw — the map draws them, and `points` is the arrival sequence the ordering
+    /// assertions pin — only the figure is measured over the fitted path.
     static func distance(along points: [WorkoutRoutePoint]) -> Double {
-        RouteDistance.meters(
+        RouteDistance.pathMeters(
             along: points.map { (latitude: $0.latitude, longitude: $0.longitude) })
     }
 

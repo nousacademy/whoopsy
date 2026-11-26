@@ -1,27 +1,46 @@
 import SwiftUI
 
-/// The **Health** tab: the reference's four cards, and the one of them this app can fill.
+/// The **Health** tab: the reference's four cards, three of which this app can fill.
 ///
-/// **Three of the four have no producer and say so.** WHOOP's Health tab draws a Healthspan (WHOOP Age
-/// and Pace of Aging), a Health Monitor, a Blood Pressure Insights estimate and a Heart Screener; this
-/// app can compute **only the second** — the five vitals from `recoveries` — because the other three
-/// need models and sensors it does not have: `docs/TODO.md` §8 records WHOOP Age as unbuilt, blood
-/// pressure as **not coverable** from local data at all, and the MG's ECG as blocked on a capture. The
-/// cards are drawn anyway, with a dash and a sentence each, because the alternative is a tab that
-/// hides three of the four things the wearer's own strap is sold on — and the sentence is the honest
-/// form of "not yet".
+/// **The Health Monitor, Blood Pressure Insights and Heart Screener have producers.** The monitor
+/// draws the night's five vitals; blood pressure draws the owner's own cuff readings and, once three
+/// mornings have paired with a measured night, this app's `(EST.)` value fitted to them; the heart
+/// screener draws an ECG read from Apple Health (Apple's own classification) or, with none, the
+/// strap's beat-interval check. **The Healthspan card's dial draws when it has its three inputs and
+/// names whichever is missing otherwise** — `docs/TODO.md` §8 records WHOOP Age as partly unbuilt.
 ///
-/// **No chevron is drawn on the three that lead nowhere**, and the Health Monitor card has one because
+/// **The strap has no blood-pressure value and no ECG this app can decode.** The decoded records
+/// carry no BP, the 5.0's flash banks only layouts 18 and 26 (no optical record), the MG's ECG
+/// command family is unverified, and the strap maker computes its own estimates on its servers — so
+/// blood pressure's measured input is a cuff reading the owner enters, and the heart screener's is
+/// either an Apple Watch's ECG or the strap's own beat intervals, labelled as not an ECG.
+///
+/// **No chevron is drawn on the two that lead nowhere**, and the Health Monitor card has one because
 /// it does: the same rule that keeps the `•••` menus honest.
 public struct HealthTabView: View {
 
     @State private var healthMonitor: HealthMonitorViewModel
+    @State private var bloodPressure: BloodPressureViewModel
+    @State private var heartScreener: HeartScreenerViewModel
 
     /// Whether the Health Monitor sheet is up.
     @State private var isPresentingHealthMonitor = false
 
-    public init(healthMonitor: HealthMonitorViewModel) {
+    /// The blood-pressure entry sheet, its draft, and whether a write is in flight.
+    @State private var isPresentingBloodPressureEntry = false
+    @State private var bloodPressureDraft = BloodPressureDraft()
+    @State private var isSavingBloodPressure = false
+
+    @Environment(\.scenePhase) private var scenePhase
+
+    public init(
+        healthMonitor: HealthMonitorViewModel,
+        bloodPressure: BloodPressureViewModel,
+        heartScreener: HeartScreenerViewModel
+    ) {
         _healthMonitor = State(initialValue: healthMonitor)
+        _bloodPressure = State(initialValue: bloodPressure)
+        _heartScreener = State(initialValue: heartScreener)
     }
 
     private static let gutter: CGFloat = 16
@@ -51,9 +70,54 @@ public struct HealthTabView: View {
             .inlineNavigationTitle()
             .toolbar { ToolbarItem(placement: .principal) { titleLabel } }
         }
-        .task { await healthMonitor.load(for: Date()) }
+        .task {
+            await healthMonitor.load(for: Date())
+            await bloodPressure.load()
+            await heartScreener.load()
+        }
+        // **The estimate's one daily input lands during the foreground chain, after this tab's
+        // `.task`.** A `TabView` child does not re-run `.task` on a tab switch, so without this the
+        // card would keep the morning's "no overnight row" after the night was scored behind it.
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            Task {
+                await bloodPressure.load()
+                await heartScreener.load()
+            }
+        }
         .sheet(isPresented: $isPresentingHealthMonitor) {
             HealthMonitorView(viewModel: healthMonitor, date: Date())
+        }
+        .sheet(isPresented: $isPresentingBloodPressureEntry) {
+            BloodPressureEntrySheet(
+                draft: $bloodPressureDraft,
+                readings: bloodPressure.readings,
+                isSaving: isSavingBloodPressure,
+                onSave: saveBloodPressure,
+                onDelete: deleteBloodPressure)
+        }
+    }
+
+    /// Saves the sheet's valid draft, then dismisses. A failed write leaves the sheet up with the
+    /// entry intact — the page, not the sheet, owns the dismissal.
+    private func saveBloodPressure() {
+        guard let reading = bloodPressureDraft.reading(now: Date()) else { return }
+        isSavingBloodPressure = true
+        Task {
+            let saved = await bloodPressure.save(reading)
+            isSavingBloodPressure = false
+            guard saved else { return }
+            bloodPressureDraft = BloodPressureDraft()
+            isPresentingBloodPressureEntry = false
+        }
+    }
+
+    /// Removes one reading; the view model reloads, so the card recalibrates while the sheet is up.
+    private func deleteBloodPressure(_ id: String) {
+        isSavingBloodPressure = true
+        Task {
+            _ = await bloodPressure.delete(id: id)
+            isSavingBloodPressure = false
         }
     }
 
@@ -423,61 +487,344 @@ public struct HealthTabView: View {
         withinRangeCount == HealthMonitorSummary.total ? Theme.recoveryGreen : Theme.textSecondary
     }
 
-    // MARK: - The two cards with no producer
+    // MARK: - Blood Pressure (the card with a model behind it)
+
+    /// The card's labels and its one footnote.
+    ///
+    /// **`LAST CUFF` and `TODAY'S ESTIMATE` never share a label**, because one is a measurement and the
+    /// other is a model's output; the `(EST.)` marker travels with the number itself. `nonisolated
+    /// static` so §14 can assert the copy without a renderer, on `AddActivitySheet`'s rule.
+    public nonisolated static let bloodPressureMeasuredLabel = "LAST CUFF"
+    public nonisolated static let bloodPressureEstimateLabel = "TODAY'S ESTIMATE"
+    public nonisolated static let bloodPressureEstimateMarker = "(EST.)"
+    public nonisolated static let bloodPressureFootnote =
+        "This app's estimate, not a cuff reading."
+
+    private static let dashPair = "\(ActivityFigure.dash)/\(ActivityFigure.dash)"
+
+    private static func pair(_ reading: BloodPressureReading) -> String {
+        "\(reading.systolic)/\(reading.diastolic)"
+    }
 
     private var bloodPressureCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            SectionLabel("Blood Pressure Insights")
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("TODAY'S ESTIMATE")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(Theme.textSecondary)
-
-                Text("—/—")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.textMuted)
-                    .monospacedDigit()
+            HStack(spacing: 8) {
+                SectionLabel("Blood Pressure Insights")
+                Spacer(minLength: 8)
+                Button {
+                    bloodPressureDraft = BloodPressureDraft()
+                    isPresentingBloodPressureEntry = true
+                } label: {
+                    Text("ADD CUFF READING")
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.6)
+                        .foregroundStyle(Theme.livePulseCyan)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Add a cuff reading")
             }
 
-            Text("Not estimated. The strap maker computes this on its servers from overnight PPG and calibrates it "
-                + "against a cuff reading; this app has neither the waveform nor a calibration input, "
-                + "and a made-up number here would be the worst thing the screen could do.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
+            switch bloodPressure.state {
+            case let .notCalibrated(paired, required):
+                bloodPressureValueRow(
+                    label: Self.bloodPressureEstimateLabel, value: Self.dashPair)
+                caption(
+                    "Three morning cuff readings, on three different mornings, calibrate this "
+                        + "app's estimate. \(paired) of \(required) so far.")
+
+            case let .calibrating(latest, paired, required):
+                bloodPressureValueRow(
+                    label: Self.bloodPressureMeasuredLabel, value: Self.pair(latest))
+                caption(
+                    "\(latest.measuredAt.formatted(.dateTime.day().month(.abbreviated))) · "
+                        + "\(paired) of \(required) mornings paired. The estimate appears after "
+                        + "the third.")
+
+            case let .estimated(estimate), let .stale(estimate):
+                if let value = estimate.estimate {
+                    bloodPressureEstimateRow(value)
+                    caption(calibrationLine(estimate))
+                    if let latest = estimate.latestMeasured {
+                        caption(
+                            "Last cuff \(Self.pair(latest)) · "
+                                + latest.measuredAt.formatted(.dateTime.day().month(.abbreviated)),
+                            size: 10)
+                    }
+                    if estimate.isStale {
+                        Text(staleLine(estimate))
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.recoveryYellow)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    caption(Self.bloodPressureFootnote)
+                } else {
+                    // Not reachable through the model, which only reports `.estimated`/`.stale`
+                    // with a value; a dash is still the honest drawing if it ever is.
+                    bloodPressureValueRow(
+                        label: Self.bloodPressureEstimateLabel, value: Self.dashPair)
+                }
+
+            case let .noOvernight(estimate):
+                bloodPressureValueRow(
+                    label: Self.bloodPressureEstimateLabel, value: Self.dashPair)
+                caption(Self.refusalSentence(.noOvernightReading))
+                if let latest = estimate.latestMeasured {
+                    caption(
+                        "Last cuff \(Self.pair(latest)) · "
+                            + latest.measuredAt.formatted(.dateTime.day().month(.abbreviated)))
+                }
+
+            case let .refused(reason, _):
+                bloodPressureValueRow(
+                    label: Self.bloodPressureEstimateLabel, value: Self.dashPair)
+                caption(Self.refusalSentence(reason))
+
+            case .unavailable:
+                bloodPressureValueRow(
+                    label: Self.bloodPressureEstimateLabel, value: Self.dashPair)
+                caption("Couldn't read the cuff readings stored on this phone.")
+            }
         }
         .glassCard()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Blood pressure insights, not available"))
     }
+
+    private func bloodPressureValueRow(label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.5)
+                .foregroundStyle(Theme.textSecondary)
+
+            Text(value)
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.textMuted)
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label), \(value) millimetres of mercury")
+    }
+
+    private func bloodPressureEstimateRow(_ value: BloodPressureMath.Estimate) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(Self.bloodPressureEstimateLabel)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.5)
+                .foregroundStyle(Theme.textSecondary)
+
+            Text("\(value.systolic)/\(value.diastolic)")
+                .font(.system(size: 24, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.textPrimary)
+                .monospacedDigit()
+
+            Text(Self.bloodPressureEstimateMarker)
+                .font(.system(size: 10, weight: .bold))
+                .foregroundStyle(Theme.textSecondary)
+
+            Text("± \(value.systolicError)/\(value.diastolicError)")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textMuted)
+                .monospacedDigit()
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "Blood pressure, estimated \(value.systolic) over \(value.diastolic), plus or minus "
+                + "\(value.systolicError) over \(value.diastolicError). This app's estimate, not a "
+                + "cuff reading.")
+    }
+
+    private func caption(_ text: String, size: CGFloat = 11) -> some View {
+        Text(text)
+            .font(.system(size: size))
+            .foregroundStyle(Theme.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// `From 4 cuff mornings · last calibrated 2 days ago.` — the count is the number the fit used,
+    /// not the number of readings stored, and the age is calendar days.
+    private func calibrationLine(_ estimate: BloodPressureEstimate) -> String {
+        let age = calibrationAgeDays(estimate)
+        let when = age == 0 ? "today" : "\(age) \(age == 1 ? "day" : "days") ago"
+        return "From \(estimate.calibrationPairCount) cuff mornings · last calibrated \(when)."
+    }
+
+    private func staleLine(_ estimate: BloodPressureEstimate) -> String {
+        let age = calibrationAgeDays(estimate)
+        return "Calibration is \(age) days old — add a fresh morning reading."
+    }
+
+    private func calibrationAgeDays(_ estimate: BloodPressureEstimate) -> Int {
+        guard let last = estimate.lastCalibrationDay else { return 0 }
+        let calendar = Calendar.current
+        return max(
+            0,
+            calendar.dateComponents(
+                [.day],
+                from: calendar.startOfDay(for: last),
+                to: calendar.startOfDay(for: estimate.today)
+            ).day ?? 0)
+    }
+
+    private static func refusalSentence(_ reason: BloodPressureMath.Refusal) -> String {
+        switch reason {
+        case .noOvernightReading:
+            return "No overnight resting heart rate for today to estimate from."
+        case .noRestingHeartRateVariance:
+            return "Your calibration mornings stored the same resting rate, so there is no rate "
+                + "change to estimate from. Add a reading on a morning with a different rate."
+        case .estimateOutsidePlausibleRange:
+            return "The estimate fell outside a plausible blood-pressure range, so it is not "
+                + "shown. Check the calibration readings."
+        case .tooFewPairs:
+            return "Three mornings have not paired with an overnight resting rate yet."
+        }
+    }
+
+    // MARK: - Heart Screener
+
+    /// The card's labels and captions, `nonisolated static` so §14 can pin the copy without a
+    /// renderer.
+    public nonisolated static let ecgReportTitle = "LAST ECG REPORT"
+    public nonisolated static let rhythmCheckTitle = "BEAT INTERVAL CHECK"
+    public nonisolated static let ecgSourceCaption =
+        "Recorded by an Apple Watch and classified by Apple. Not this app's measurement."
+    public nonisolated static let ecgCaution =
+        "Apple's classification, not a diagnosis. Talk to a clinician about what it means."
+    public nonisolated static let rhythmCaption =
+        "A beat-interval check, not an ECG. It cannot diagnose a rhythm."
+    public nonisolated static let heartScreenerUnavailable =
+        "No ECG in Apple Health and no stored beats to check. An ECG needs a recording from an "
+        + "Apple Watch; the strap's own ECG capture is not implemented."
 
     private var heartScreenerCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionLabel("Heart Screener")
 
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("LAST ECG REPORT")
-                    .font(.system(size: 10, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(Theme.textSecondary)
+            switch heartScreener.state {
+            case let .electrocardiogram(ecg):
+                ecgReport(ecg)
 
-                Text("—")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .foregroundStyle(Theme.textMuted)
-                    .monospacedDigit()
+            case let .rhythm(check):
+                rhythmReport(check)
+
+            case .unavailable:
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(Self.ecgReportTitle)
+                        .font(.system(size: 10, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(Theme.textSecondary)
+
+                    Text("—")
+                        .font(.system(size: 24, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.textMuted)
+                        .monospacedDigit()
+                }
+                caption(Self.heartScreenerUnavailable)
             }
-
-            Text("No ECG has been recorded. Your strap's ECG command family is documented but unverified, "
-                + "and a rhythm statement is a medical claim this app will not make without a capture "
-                + "from the strap.")
-                .font(.system(size: 11))
-                .foregroundStyle(Theme.textMuted)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .glassCard()
+    }
+
+    private func ecgReport(_ ecg: ElectrocardiogramReading) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Self.ecgReportTitle)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.5)
+                .foregroundStyle(Theme.textSecondary)
+
+            Text(ecg.classification.title)
+                .font(.system(size: 20, weight: .bold, design: .rounded))
+                .foregroundStyle(
+                    ecg.classification == .atrialFibrillation
+                        ? Theme.recoveryYellow : Theme.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            caption(
+                ecg.recordedAt.formatted(.dateTime.day().month(.abbreviated).year())
+                    + (ecg.averageHeartRate.map { " · \($0) bpm" } ?? ""))
+
+            caption(Self.ecgSourceCaption)
+
+            if ecg.classification == .atrialFibrillation {
+                Text(Self.ecgCaution)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.recoveryYellow)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if ecg.classification.isInconclusive {
+                caption("The recording could not be classified. It is not a normal result.")
+            }
+        }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(Text("Heart screener, no ECG recorded"))
+        .accessibilityLabel(
+            "Last ECG report, \(Self.spoken(ecg.classification)), recorded "
+                + ecg.recordedAt.formatted(.dateTime.day().month(.wide).year())
+                + ". \(Self.ecgSourceCaption)")
+    }
+
+    private func rhythmReport(_ check: RhythmCheck) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(Self.rhythmCheckTitle)
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.5)
+                .foregroundStyle(Theme.textSecondary)
+
+            HStack(spacing: 18) {
+                rhythmMetric("RMSSD", "\(Int(check.rmssdMs.rounded())) ms")
+                rhythmMetric("pNN50", "\(Int(check.pnn50Percentage.rounded()))%")
+            }
+            HStack(spacing: 18) {
+                rhythmMetric("IRREGULAR", String(format: "%.1f%%", check.irregularPercentage))
+                rhythmMetric(
+                    "PAUSES",
+                    check.pauseCount == 1 ? "1" : "\(check.pauseCount)")
+            }
+
+            caption(rhythmWindow(check))
+            caption(Self.rhythmCaption)
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(
+            "Beat interval check. RMSSD \(Int(check.rmssdMs.rounded())) milliseconds, pNN50 "
+                + "\(Int(check.pnn50Percentage.rounded())) percent, "
+                + String(format: "%.1f", check.irregularPercentage)
+                + " percent irregular, \(check.pauseCount) pauses. \(Self.rhythmCaption)")
+    }
+
+    private func rhythmMetric(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 9, weight: .bold))
+                .tracking(0.5)
+                .foregroundStyle(Theme.textSecondary)
+            Text(value)
+                .font(.system(size: 18, weight: .bold, design: .rounded))
+                .foregroundStyle(Theme.textPrimary)
+                .monospacedDigit()
+        }
+    }
+
+    private func rhythmWindow(_ check: RhythmCheck) -> String {
+        let date = check.windowEnd.formatted(.dateTime.day().month(.abbreviated))
+        let minutes = max(
+            1, Int((check.windowEnd.timeIntervalSince(check.windowStart) / 60).rounded()))
+        // **The strip's length is printed because the check is a bounded sample, not the whole
+        // night.** Thirty minutes is ~1,800 beats — far past the floor — and saying so keeps "the
+        // night of" from claiming more than was read.
+        let window = check.isFromSleep
+            ? "From the night of \(date) · \(minutes) min"
+            : "From the last \(minutes) min"
+        return "\(window) · \(check.intervalCount) beats"
+    }
+
+    private static func spoken(_ classification: ElectrocardiogramReading.Classification) -> String {
+        switch classification {
+        case .sinusRhythm: return "sinus rhythm"
+        case .atrialFibrillation: return "atrial fibrillation"
+        case .inconclusiveLowHeartRate: return "inconclusive, low heart rate"
+        case .inconclusiveHighHeartRate: return "inconclusive, high heart rate"
+        case .inconclusivePoorReading: return "inconclusive, poor reading"
+        case .inconclusiveOther: return "inconclusive"
+        case .unrecognized: return "unrecognised classification"
+        case .notSet: return "not classified"
+        }
     }
 }

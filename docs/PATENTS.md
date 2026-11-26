@@ -718,6 +718,15 @@ calibration, across a frequency range), US20240298904A1 (force sensing, with an 
 envelope** and an explicit **transfer function**), US20250339036A1 (ML: sleep-session resting HR →
 baseline BP indicator), plus EP4661742A1, EP4676316A1, WO2025/230791. **No grant among them.**
 
+**This app implements none of them, and its substitute is forced rather than chosen.** The closest
+filing in *input class* is US20250339036A1, which takes a sleep session's resting heart rate to a
+baseline blood-pressure indicator — but as a learned model over that session, not a three-morning
+ridge fit. This app has no PPG waveform, no controlled mechanical perturbation, no oscillometric
+envelope, no transfer function and no ML; what it has is the owner's own cuff readings and the night's
+stored resting rate. `docs/ALGORITHMS.md` §11 records the substitute — a personal ridge regression
+floored at the uncalibrated cuffless literature's error — and it should not be read as an
+implementation of, or an equivalence to, any filed model.
+
 ---
 
 ## 7. The portfolio, and who wrote it

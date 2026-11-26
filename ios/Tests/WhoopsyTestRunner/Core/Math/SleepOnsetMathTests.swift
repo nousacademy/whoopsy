@@ -524,6 +524,49 @@ enum SleepOnsetMathTests {
                 endedAtDataEdge: false, nightStart: shortStart),
             "…and a short night with no new input is still not re-run: the provisional rule widens "
                 + "*what counts as unfinished*, not *when the analyzer runs*")
+
+        // ── A fragment longer than the floor, classified at the edge of its evidence ────────────────
+        //
+        // The floor above is a duration, and it leaves a night that is already over two hours old
+        // with no way back. That is not a hypothetical shape: `DrainCoordinator` runs a drain from
+        // every `.connected` transition and every foreground, and each one classifies the night. A
+        // run that happens mid-night records a watermark at its own end, so `endedAtDataEdge` sees a
+        // stir within the grace and calls it a wake. The row's watermark is the fact that separates
+        // the two: input **stopping** at the end is the edge of the evidence, while input
+        // **continuing** past it is a wake the classifier saw.
+        let edgeStart = midnight
+        let edgeEnd = midnight.addingTimeInterval(3 * 3600)
+        let seenAtTheEdge = edgeEnd.addingTimeInterval(30)
+        assertTest(
+            SleepReclassification.endedAtItsOwnEvidenceEdge(
+                watermark: seenAtTheEdge, nightEnd: edgeEnd),
+            "A watermark at the night's own end — here one epoch later — is that night's evidence "
+                + "edge: the classification ran while the night was still being recorded")
+        assertTest(
+            !SleepReclassification.endedAtItsOwnEvidenceEdge(
+                watermark: edgeEnd.addingTimeInterval(2 * 3600), nightEnd: edgeEnd),
+            "…and a watermark two hours after the end is the opposite fact, not an edge: the "
+                + "classifier saw awake input past the night and closed it anyway. A one-sided "
+                + "comparison would call every later instant an edge")
+        assertTest(
+            SleepReclassification.isOwed(
+                watermark: seenAtTheEdge, inputEdge: edgeEnd.addingTimeInterval(5 * 3600),
+                nightEnd: edgeEnd, endedAtDataEdge: false, nightStart: edgeStart),
+            "A three-hour fragment — above the two-hour floor, so the floor cannot reopen it — that "
+                + "ended at its own evidence edge **is owed** another classification, which is the "
+                + "hole the duration floor left")
+        assertTest(
+            !SleepReclassification.isOwed(
+                watermark: edgeEnd.addingTimeInterval(2 * 3600),
+                inputEdge: edgeEnd.addingTimeInterval(5 * 3600),
+                nightEnd: edgeEnd, endedAtDataEdge: false, nightStart: edgeStart),
+            "…while the same fragment whose row saw two further hours of input stays final, so the "
+                + "morning churn the watermark rule exists to stop does not come back")
+        assertTest(
+            SleepReclassification.endedAtItsOwnEvidenceEdge(
+                watermark: edgeEnd.addingTimeInterval(SleepReclassification.extensionGraceSeconds),
+                nightEnd: edgeEnd),
+            "…and the edge is inclusive at the grace itself, the boundary the branch is written on")
         // **The pull-down.** A forced run is the reader saying *recompute this*, so it answers `true`
         // even when the row is current and even when there is no input edge at all — which is the
         // whole difference between swiping down and waiting for a foreground.

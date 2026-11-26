@@ -188,9 +188,18 @@ final class ScriptedTelemetryRepository: WhoopBLEDeviceRepository, @unchecked Se
 
     var deviceStream: AsyncStream<WhoopDevice> { AsyncStream { $0.finish() } }
 
+    /// Empty, like the other streams here: a live session records a workout and reads no discovery.
+    var discoveredStrapsStream: AsyncStream<[WhoopDevice]> { AsyncStream { $0.finish() } }
+
     func startScanning() async throws {}
     func stopScanning() async {}
+    func startDiscovery() async {}
+    func stopDiscovery() async {}
     func connect(to deviceId: String) async throws {}
+    func selectedStrap() async -> StrapSelection? { nil }
+    /// `false` rather than a fabricated success: this fixture has no radio, so a row it never
+    /// heard cannot be chosen.
+    func selectStrap(_ deviceId: String) async -> Bool { false }
     func disconnect() async {}
     /// Never reached: the foreground re-arm lives on `MainContainerView`, and a session has no scene.
     func rearmConnection() async {}

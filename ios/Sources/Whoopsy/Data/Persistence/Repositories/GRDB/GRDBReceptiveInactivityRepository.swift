@@ -30,7 +30,9 @@ public final class GRDBReceptiveInactivityRepository: ReceptiveInactivityReposit
             name: activity.name,
             note: activity.note,
             startedAt: activity.startedAt,
-            pulseHz: activity.pulseHz
+            pulseHz: activity.pulseHz,
+            energyPoint: activity.energyPoint?.rawValue,
+            energyDirection: activity.energyDirection?.rawValue
         )
         try await db.saveReceptiveInactivity(record)
     }
@@ -62,7 +64,9 @@ public final class GRDBReceptiveInactivityRepository: ReceptiveInactivityReposit
                 name: record.name,
                 note: record.note,
                 startedAt: record.startedAt,
-                pulseHz: record.pulseHz
+                pulseHz: record.pulseHz,
+                energyPoint: record.energyPoint.flatMap(EnergyPoint.init(rawValue:)),
+                energyDirection: record.energyDirection.flatMap(EnergyDirection.init(rawValue:))
             )
         }
     }

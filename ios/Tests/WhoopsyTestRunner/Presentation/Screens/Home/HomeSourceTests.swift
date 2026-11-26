@@ -46,5 +46,11 @@ enum HomeSourceTests {
         // whose last measured night was months ago.
         try await HealthMonitorViewModelTests.run()
         try await LeanBodyMassMathTests.run()
+        // The Health tab's Blood Pressure Insights card: the cuff calibration, the morning pairing
+        // and the six states the card draws.
+        try await BloodPressureTests.run()
+        // The Heart Screener card: Apple's ECG classification when one exists, the strap's
+        // beat-interval check when it does not.
+        try await HeartScreenerTests.run()
     }
 }

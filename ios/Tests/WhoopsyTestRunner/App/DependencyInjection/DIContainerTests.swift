@@ -8,6 +8,17 @@ enum DIContainerTests {
     static func run() async throws {
         let container = DIContainer(useMockBLE: true)
 
+        // **The stress analyzer's motion fallback is a production wiring rule, not a fixture's
+        // option.** Live samples carry no accelerometer, so a Stress Monitor window is judged still
+        // through the `motionEpochs` the recorder writes; an analyzer built without that repository
+        // refuses every live-only bucket `notResting` and the monitor can never score. The
+        // initializer keeps the parameter optional for fixtures, which is exactly why the container
+        // is what must be asserted.
+        assertTest(
+            container.analyzeStressUseCase.hasMotionFallback,
+            "The production stress analyzer is wired with the motion-epoch fallback — without it "
+                + "every live-only window is refused and the Stress Monitor never scores")
+
         // Calculate Recovery UseCase. As with Sleep below, this runs against the shared dev database and
         // a mock strap that recorded nothing, so both outcomes are checked only for what must hold of
         // them: a day with a reading scores in range, and a day without one reports no reading rather

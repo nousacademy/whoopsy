@@ -7,6 +7,15 @@ public protocol BiometricRepository: Sendable {
     /// Retrieve raw biometric samples for a given time range
     func getSamples(from startDate: Date, to endDate: Date) async throws -> [BiometricSample]
 
+    /// The R-R series in a window, **one array per notification**, in arrival order.
+    ///
+    /// **A narrow read for a figure that needs only the beats.** `getSamples` rebuilds every channel
+    /// on every row; a full night is around 28,800 rows, and the Heart Screener's fallback asks for
+    /// the intervals on the Health tab and on every foreground. The GRDB store selects the two
+    /// interval columns and the timestamp alone. The default below goes through `getSamples`, which
+    /// is the correct-but-broad shape for a fixture with a handful of rows.
+    func getRRRuns(from startDate: Date, to endDate: Date) async throws -> [[Double]]
+
     /// Fetch the most recent sample
     func getLatestSample() async throws -> BiometricSample?
 
@@ -24,6 +33,15 @@ public protocol BiometricRepository: Sendable {
 }
 
 extension BiometricRepository {
+    /// The broad default: read the samples and keep their intervals. Correct for a fixture, and
+    /// deliberately not the shape a night's worth of rows should take — see the requirement above.
+    public func getRRRuns(from startDate: Date, to endDate: Date) async throws -> [[Double]] {
+        try await getSamples(from: startDate, to: endDate)
+            .sorted { $0.timestamp < $1.timestamp }
+            .compactMap { $0.rrIntervalsMs ?? $0.rrIntervalMs.map { [$0] } }
+            .filter { !$0.isEmpty }
+    }
+
     public func getLatestSampleTimestamp(from startDate: Date, to endDate: Date) async throws -> Date? {
         try await getSamples(from: startDate, to: endDate).last?.timestamp
     }

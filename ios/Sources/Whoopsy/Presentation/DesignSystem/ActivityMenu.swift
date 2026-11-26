@@ -61,6 +61,15 @@ public enum ActivityMenu {
             case addActivity
             /// Starts a live session and pushes `LiveSessionView`.
             case startSession
+            /// Starts one of the guided receptive sessions — the pacer or the cool-down — and writes
+            /// its row when the session ends.
+            ///
+            /// **A case of its own rather than `.startSession`, because nothing a workout owns runs.**
+            /// `LiveSessionUseCase` is not reached, no accumulator or route starts, and the row it
+            /// eventually writes is a `receptive_inactivities` one. It is a *starting* row, though, so
+            /// the day filter withholds it off today on the same argument `START ACTIVITY` has.
+            case startReceptiveSession
+
             /// Opens `ReceptiveInactivitySheet` on an empty draft, and writes a row to
             /// `receptive_inactivities` rather than to `workouts`.
             ///
@@ -89,10 +98,15 @@ public enum ActivityMenu {
 
     /// The rows, top to bottom.
     ///
-    /// The order is the drawing's: `ADD ACTIVITY` above `START ACTIVITY` above `ADD RECEPTIVE INACTIVITY`,
-    /// and §14 pins the three in that order so reversing them is a failure rather than a preference.
+    /// The order is the drawing's: the two `ADD` rows bracket the two `START` ones — `ADD ACTIVITY`,
+    /// `START ACTIVITY`, `START RECEPTIVE INACTIVITY`, `ADD RECEPTIVE INACTIVITY` — and §14 pins the
+    /// four in that order so reversing them is a failure rather than a preference.
     /// **Exactly one row carries `.startSession`** and §18 asserts it is this one — a second
     /// live-actionable row would be a second recording path.
+    ///
+    /// **`START RECEPTIVE INACTIVITY` is a fourth row**, on the user's instruction that the two guided
+    /// sessions should be started from the menu rather than entered on a sheet; `play.circle` is iOS 13
+    /// and reads as *start a session* beside `clock`'s *start a record*.
     ///
     /// **`ADD RECEPTIVE INACTIVITY` is appended last rather than placed beside `ADD ACTIVITY`**, and that
     /// is a compatibility decision as much as a drawing one: the first two rows are the menu as it has
@@ -108,6 +122,11 @@ public enum ActivityMenu {
     public static let entries: [Entry] = [
         Entry(symbol: "plus", title: "ADD ACTIVITY", action: .addActivity),
         Entry(symbol: "clock", title: "START ACTIVITY", action: .startSession),
+        Entry(
+            symbol: "play.circle",
+            title: "START RECEPTIVE INACTIVITY",
+            action: .startReceptiveSession
+        ),
         Entry(
             symbol: ActivityGlyph.receptiveMark,
             title: "ADD RECEPTIVE INACTIVITY",
@@ -157,7 +176,9 @@ public enum ActivityMenu {
         // runs underneath an activity and 18 hours in is exactly when a run is worth recording.
         if recording == .activity { return entries.filter { $0.action != .startSession } }
         guard !DayBarRules.isToday(day, now: now) else { return entries }
-        return entries.filter { $0.action != .startSession }
+        return entries.filter {
+            $0.action != .startSession && $0.action != .startReceptiveSession
+        }
     }
 
     /// What is live right now, as the menu sees it.

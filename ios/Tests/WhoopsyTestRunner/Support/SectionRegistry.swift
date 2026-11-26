@@ -191,9 +191,13 @@ func testSections() -> [TestSection] {
             body: SyncSectionTests.run),
         TestSection(
             id: 23,
-            title: "Testing the reconnect policy: a drop answered at once, a refusal spaced by the "
-                + "floor, and the two boundaries between them...",
-            body: { ReconnectPolicyTests.run() }),
+            title: "Testing the connection lifecycle's pure rules: a drop answered at once, a refusal "
+                + "spaced by the floor, the strap choice as a filter, the discovery list's order and "
+                + "the stored selection's round trip...",
+            body: {
+                ReconnectPolicyTests.run()
+                try await StrapSelectionPolicyTests.run()
+            }),
         TestSection(
             id: 24,
             title: "Testing the keep-alive: a 30 s tick, a minute-floored battery read, a silent-"
@@ -214,6 +218,11 @@ func testSections() -> [TestSection] {
             title: "Testing the pulse metronome's timing: a zero rate that never lights, the duty "
                 + "cycle and period each rate produces, and the phase wrapping without a jump...",
             body: { try await PulseTimingTests.run() }),
+        TestSection(
+            id: 29,
+            title: "Testing the text-only SRV target generator, its coordinate format and noun check, "
+                + "and the primitive match score...",
+            body: { try await SRVTargetMathTests.run() }),
         TestSection(
             id: 28,
             title: "Testing the cool-down session's heart-rate decay and its Receptive Index: depth, "

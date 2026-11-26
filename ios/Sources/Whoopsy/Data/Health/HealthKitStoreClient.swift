@@ -39,7 +39,13 @@ public actor HealthKitStoreClient: HealthStoreClient {
     /// it turned out nothing queried any of them — the strap path's respiratory rate comes from
     /// `RespiratoryRateMath` off the R-R series, not from HealthKit.
     private static var readTypes: Set<HKObjectType> {
-        var types: Set<HKObjectType> = [HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!]
+        var types: Set<HKObjectType> = [
+            HKObjectType.categoryType(forIdentifier: .sleepAnalysis)!,
+            // The Heart Screener card's real source. A scope is asked for because a reader exists:
+            // `HealthKitElectrocardiogramRepository` reads the latest record, and the ECG's own
+            // classification is Apple's, not this app's.
+            HKObjectType.electrocardiogramType(),
+        ]
         for metric in HealthQuantityMetric.allCases {
             if let type = quantityType(for: metric) { types.insert(type) }
         }
@@ -122,8 +128,64 @@ public actor HealthKitStoreClient: HealthStoreClient {
         }
     }
 
-    public func sleepSegments(from start: Date, to end: Date) async throws -> [HealthSleepSegment] {
-        guard isAvailable else {
+    /// The newest ECG record, if one exists and the app may read it.
+    ///
+    /// **No predicate and a limit of one**, sorted by end date: an ECG is a record rather than a
+    /// window, and the card draws the most recent one. `nil` covers both "no ECG on this phone" and
+    /// "the ECG read scope was not granted" — HealthKit does not distinguish them.
+    public func latestElectrocardiogram() async throws -> HealthElectrocardiogram? {
+        guard isAvailable else { return nil }
+        let descriptor = NSSortDescriptor(key: HKSampleSortIdentifierEndDate, ascending: false)
+
+        return try await withCheckedThrowingContinuation { continuation in
+            let query = HKSampleQuery(
+                sampleType: HKObjectType.electrocardiogramType(),
+                predicate: nil,
+                limit: 1,
+                sortDescriptors: [descriptor]
+            ) { _, samples, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                // Flattened inside the callback: `HKElectrocardiogram` is not `Sendable`.
+                guard let ecg = (samples as? [HKElectrocardiogram])?.first else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                let beatsPerMinute = HKUnit.count().unitDivided(by: .minute())
+                continuation.resume(
+                    returning: HealthElectrocardiogram(
+                        classification: Self.domainClassification(ecg.classification),
+                        averageHeartRate: ecg.averageHeartRate?.doubleValue(for: beatsPerMinute),
+                        start: ecg.startDate,
+                        end: ecg.endDate))
+            }
+            store.execute(query)
+        }
+    }
+
+    /// Apple's classification, mapped onto the app's own enum.
+    ///
+    /// `public` so the suite can pin every arm — including the `@unknown default`, which a future
+    /// Apple classification would reach and which must not be silently read as normal.
+    public static func domainClassification(
+        _ classification: HKElectrocardiogram.Classification
+    ) -> ElectrocardiogramReading.Classification {
+        switch classification {
+        case .sinusRhythm: return .sinusRhythm
+        case .atrialFibrillation: return .atrialFibrillation
+        case .inconclusiveLowHeartRate: return .inconclusiveLowHeartRate
+        case .inconclusiveHighHeartRate: return .inconclusiveHighHeartRate
+        case .inconclusivePoorReading: return .inconclusivePoorReading
+        case .inconclusiveOther: return .inconclusiveOther
+        case .unrecognized: return .unrecognized
+        case .notSet: return .notSet
+        @unknown default: return .unrecognized
+        }
+    }
+
+    public func sleepSegments(from start: Date, to end: Date) async throws -> [HealthSleepSegment] {        guard isAvailable else {
             throw HealthStoreUnavailableError(reason: unavailableReason ?? "Health data unavailable.")
         }
         guard let type = HKObjectType.categoryType(forIdentifier: .sleepAnalysis) else {

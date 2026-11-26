@@ -3088,3 +3088,150 @@ estimate (see `docs/GOTCHAS.md`, *"A live LF/HF split has no producer"*).
 
 `index` returns `nil` unless both halves exist, and the session draws `—` with the sentence saying which
 half is missing. An index built from the decay alone would be a different metric wearing the same name.
+
+## 11. Blood Pressure Insights: this app's cuff-calibrated estimate
+
+The Health tab's Blood Pressure Insights card prints a systolic/diastolic pair marked `(EST.)`. **It is
+this app's own model, not the strap maker's number and not a cuff reading.** Implemented in
+`Core/Math/BloodPressureMath.swift`, paired with `recoveries` by `BloodPressureEstimateUseCase`, and
+drawn by `BloodPressureViewModel` / `HealthTabView`.
+
+### What the market's MG feature is, and what this app cannot read
+
+The 5.0 MG's Blood Pressure Insights is a **server-side estimate**: overnight heart rate, HRV, PPG
+pulse-wave patterns and demographics, anchored by three cuff readings at setup and refreshed about
+monthly, computed in the vendor's cloud (its published validation reports MAE 5.03 / 3.64 mmHg). None
+of that travels on this link. The decoded BLE records carry no blood-pressure value, the 5.0's flash
+banks only layouts 18 and 26 — not the R20 optical record — and the vendor does not write its estimate
+to Apple Health. Copying its number into this app would be a fabricated medical reading; computing a
+population formula from resting rate alone would be a different fabrication.
+
+### The calibration
+
+The measured input is the owner's own cuff. Each reading is stored in `blood_pressure_readings`
+(local-only, `v44`) with its exact instant; its **morning** is `startOfDay(measuredAt)`, and it pairs
+with the `recoveries` row for that morning — the night that ended that day, never the day before or
+after. A row pairs only when `hasMeasurement` and `restingHeartRate > 0`, so a placeholder row and an
+imported day (the export carries no R-R series) contribute nothing.
+
+One reading per morning is used: when several exist, the **later** one is the point. Three distinct
+paired mornings are the floor; three readings in one sitting are one morning. The pairing is
+recomputed on every read and stored nowhere, so a reading entered before its morning's recovery row
+exists starts counting as soon as the row lands.
+
+For each of SBP and DBP independently, with `n` paired mornings:
+
+```
+x̄ = mean(restingHeartRate)
+ȳ = mean(cuff BP)
+Sxx = Σ (x_i − x̄)²
+Sxy = Σ (x_i − x̄)(y_i − ȳ)
+λ = 4 · Sxx / (n − 1)
+β = Sxy / (Sxx + λ)
+BP̂ = ȳ + β · (RHR_today − x̄)
+```
+
+**The ridge prior is four pseudo-observations at the mean**, which keeps `1/(1 + 4/(n−1))` of the
+unshrunk slope: a third at three pairs, 0.6 at seven, and nearly all of it as evidence accumulates.
+Three points cannot support a free line, and the prior is what stops one noisy morning producing a
+slope no physiology would recognise. It also refuses when `Sxx == 0`, because identical calibration
+rates leave the slope undefined — drawing the mean every day would be a constant wearing a model's
+name.
+
+### The error bar
+
+```
+r_i = y_i − (ȳ + β(x_i − x̄))
+SD = sqrt(Σ r_i² / (n − 2))
+error = ceil(max(1.96 · SD, 10 / 6 mmHg))
+```
+
+The floor is `10 / 6`: the uncalibrated cuffless literature's mean absolute error (Zhang et al.,
+*Physiological Measurement*, 2021). **It is an expected error band, not a 95% confidence interval.** A three-pair fit has one residual degree of freedom, and
+`1.96 × SD` does not model the uncertainty in the slope or the mean; the floor exists because the
+computed band cannot be trusted at that size, and `ceil` keeps the displayed figure from being
+narrower than the computed one. The band is literature-anchored, not a validation of this model.
+
+### The gates
+
+- A stored reading and the displayed estimate must each satisfy `70 ≤ SBP ≤ 200`,
+  `40 ≤ DBP ≤ 130`, and `SBP > DBP`. A value outside the band is refused, never clamped.
+- The estimate is for **today's** `recoveries` row only. The card is titled `TODAY'S ESTIMATE`; using
+  yesterday's resting rate would put a yesterday morning behind today's label. No measured row for
+  today means `—` and a sentence saying which absence it is.
+- A calibration whose newest paired morning is **more than 30 days** old is stale. It is still drawn,
+  marked, with a prompt for a fresh morning reading — WHOOP's own refresh cadence, and the owner's
+  physiology can move in a month.
+
+### What this is not
+
+It is not a measurement, not a diagnosis, and not the vendor's number. The inputs are an integer
+overnight average and an owner-entered cuff value, both with their own measurement error; there is no
+PPG waveform, no pulse-transit time, no posture context and no medication state. The card says `(EST.)`
+and "This app's estimate, not a cuff reading", and never prints a band word (`normal`, `elevated`, …).
+`docs/PATENTS.md` §6.3 records what the vendor's filings disclose and why none of it is implemented
+here.
+
+## 12. The Heart Screener: Apple's ECG, and the strap's beat-interval check
+
+The Health tab's Heart Screener card has **two sources, and they make different claims**. An ECG is a
+recorded waveform with a classification; a beat-interval check is a description of the intervals
+between beats. The card never merges them: the ECG is preferred, the check is the fallback, and each
+is labelled as itself. Implemented in `RhythmCheckMath`, `AnalyzeRhythmUseCase` and
+`HeartScreenerViewModel`.
+
+### Apple's ECG is read, never recomputed
+
+`HealthKitElectrocardiogramRepository` reads the newest `HKElectrocardiogram` through
+`HealthStoreClient.latestElectrocardiogram()` and hands its **own** classification to the card:
+`sinusRhythm`, `atrialFibrillation`, the four inconclusive arms, `unrecognized` or `notSet`. The app
+does not request the voltage samples, does not classify the waveform, and keeps no ECG table — the
+record lives in HealthKit and is read on open. The ECG read scope is part of the app's HealthKit
+consent because a reader exists; HealthKit never discloses whether the scope was granted, so an
+absent ECG and a denied permission both arrive as `nil`.
+
+The ECG's clearance, its sensitivity and specificity, and its limits are Apple's and the recording
+device's, not this app's. The card names the source and, on an AFib result, says it is a
+classification rather than a diagnosis.
+
+### The beat-interval check
+
+When no ECG exists, `AnalyzeRhythmUseCase` reads the strap's own `biometric_samples`:
+
+- **Window.** The **last 30 minutes** of the newest stored night within **7 days** (its
+  `sleeps.startTime...endTime`), or the last 30 minutes ending now when there is no night — because a
+  still, low-rate night is the right *kind* of strip for a rhythm check, but the whole night is around
+  28,800 rows and the card loads on the Health tab and on every foreground for four interval
+  statistics. Thirty minutes is roughly 1,800 beats, far past the 60-interval floor, and the card
+  prints the strip's length beside the count so it never claims more than was read. `nil` when
+  neither window has enough beats.
+- **A narrow read.** The intervals come from `BiometricRepository.getRRRuns(from:to:)`, whose GRDB
+  implementation selects the two interval columns and the timestamp alone (`RRSeriesRow`) instead of
+  rebuilding every channel of every sample. The scalar column is the pre-`v8` fallback.
+- **Runs, never stitched.** Each `BiometricSample.rrIntervalsMs` is one BLE notification, and the gap
+  between notifications is not a beat; `HeartRateVariabilityMath` carries the argument and this model
+  pools the same way.
+- **Gates.** At least **60 cleaned intervals** and at least `minimumRMSSDDifferences` (20) successive
+  differences. Below either, the check is `nil` — an absence, never a zeroed summary.
+- **Figures.**
+  - `meanHeartRate = 60000 / mean(cleaned RR)`;
+  - `rmssdMs` from `HeartRateVariabilityMath.calculateRMSSD(fromRuns:)`;
+  - `pnn50Percentage`, pooled **within** cleaned runs (not across seams);
+  - `irregularPercentage = 1 − cleaned / bounded`, where bounded is the physiological range
+    `300…2000 ms` — a regularity descriptor, not an ectopic-beat classifier;
+  - `longestIntervalMs` / `shortestIntervalMs` after cleaning;
+  - `pauseCount`, intervals longer than **2,000 ms**, counted from the raw runs because the
+    physiological bound removes them from the rest.
+
+### What it is not, and why there is no strap ECG
+
+**The check cannot name a rhythm or an arrhythmia.** It has no waveform, no classifier and no
+validated threshold for AFib; a figure from it is a wellness description, and the card says so.
+
+The strap's own ECG is not implemented. The community reference's `PROTOCOL_ECG.md` documents the
+5.0/MG commands (123–127, 139), live and historical raw/filtered records (packet 43/47, layouts
+16/17) and their offsets — and states that the workflow and physical waveform calibration are
+**unverified on hardware**, the sample rate and voltage scale are **unresolved**, and the classifier
+bytes at offsets 21–31 have **no established diagnostic interpretation**. Nothing else in this
+repository's references documents an ECG at all. A verdict computed from those bytes would be this
+app's invention, which is the line `docs/TODO.md` holds.

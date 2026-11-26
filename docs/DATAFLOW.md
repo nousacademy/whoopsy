@@ -37,8 +37,10 @@ either from the foreground chain or from a stream, never from a view's body**.
 | Strap flash | `DrainCoordinator.drain()` → `historicalTelemetryStream` → same repositories | `biometric_samples` (+ `motionEpochs`) | on connect, on foreground, on `SYNC HISTORY` |
 | A recorded session | `LiveSessionUseCase` → `SaveWorkoutUseCase` | `workouts` (+ route points, splits) | when the user ends a session |
 | HealthKit | `HealthKitStoreClient` → `HealthKitImporter` | `recoveries` (SDNN), `sleeps`, `biometric_samples` | opt-in, on the profile page's `LOGS` pane |
+| Apple Health ECG | `HealthKitElectrocardiogramRepository` → `HKElectrocardiogram` | **nothing** — a read-through on the Health tab's open | whenever the Heart Screener card loads |
 | WHOOP export (bundled CSV) | `WhoopExportParser` → `WhoopExportImporter` | `recoveries`, `sleeps`, `strains`, `workouts`, `naps`, steps | deliberate tap on `LOGS` |
 | Zero Fasting / dreams.json | their own importers | `workouts` (fasts) / `receptive_inactivities` | deliberate tap on `LOGS` |
+| A cuff reading (owner) | `BloodPressureEntrySheet` → `BloodPressureViewModel` → `GRDBBloodPressureRepository` | `blood_pressure_readings` | when the owner adds or removes a reading |
 | Cloud restore | `RestoreFromCloudUseCase` | all seven synced tables | manual `RESTORE`, or a launch that finds no days |
 
 **The first two rows are the strap's, and how its bytes become those records is its own document:**
@@ -60,11 +62,29 @@ makes "calculated once, stored, read" checkable rather than a slogan.
 | `biometric_samples` | decoder (live + drain), importers | every notification / batch | `timestamp` is an arrival instant; `rrIntervalsMs` is the raw series |
 | `motionEpochs` | `RecordMotionUseCase` | every 30 s window | grid-keyed |
 | `stepCounts` | `TrackStepsUseCase` (motion + `R18` counter) | motion batch / counter tick | `measuredSeconds`; **no `source` column** |
-| `sleeps` | `AnalyzeSleepUseCase` (via `RefreshNightsUseCase` and the sleep page) | drain, foreground, page open when owed or pulled down | `algorithm` (`stager-v2`), `scored_through`, `stillness_spine`, `ended_at_data_edge` |
+| `sleeps` | `AnalyzeSleepUseCase` (via `RefreshNightsUseCase` and the sleep page) | drain, foreground, page open when the day is absent or the row is owed or pulled down | `algorithm` (`stager-v2`), `scored_through`, `stillness_spine`, `ended_at_data_edge` |
 | `recoveries` | `CalculateRecoveryUseCase` (via `RefreshRecoveryUseCase`) | foreground, after the night refresh, or a forced pull-down | `algorithm` (`scorer-v2`), `scored_through` (`v39`) |
 | `strains` | `CalculateStrainUseCase` (via `RefreshStrainUseCase`) | 5-minute tick, foreground, after a drain | `algorithm`, `scoredThrough`, `motionLoad` |
 | `workouts` | `SaveWorkoutUseCase`, `ActivityEditSheet`, importers | end of session / edit / import | `source`, `rpe` (local-only) |
-| `receptive_inactivities` | sheet, importer | write / import | id derived from date+type+note; `pulse_hz` (`v42`) is the owner's own metronome reading, stored in hertz and carried on the wire; a guided session (`ResonancePacerView`, `CoolDownView`) writes its summary into `note` and its opening instant into `started_at` through the sheet's own `SAVE`, never a column of its own |
+| `receptive_inactivities` | sheet, importer | write / import | id derived from date+type+note; `pulse_hz` (`v42`) is the owner's own metronome reading, stored in hertz and carried on the wire; a guided session (`ResonancePacerView`, `CoolDownView`) writes its summary into `note` and its opening instant into `started_at` through the sheet's own `SAVE`, never a column of its own; `energy_point` / `energy_direction` (`v43`) are the owner's own two tags, **local-only** — the sync row has no fields for them — while `pulse_hz` does cross the wire |
+| `blood_pressure_readings` | `BloodPressureEntrySheet` → `BloodPressureViewModel` | add / delete only | `source` (`"manual"`); `measured_at` is the exact instant, **not snapped** — the morning key is derived on read by `BloodPressureEstimateUseCase`. Local-only; the day purge leaves it alone because it is the estimate's calibration input |
+
+**`blood_pressure_readings` is the one table with no computed sibling.** The Health tab's `(EST.)`
+figure is fitted from it plus `recoveries` on every read (`BloodPressureMath`, `docs/ALGORITHMS.md`
+§11), so the estimate is stored nowhere and a corrected reading corrects the card with no repair pass.
+It is the fourth table `purgeMeasuredDays` deliberately does not touch.
+
+**The Heart Screener writes no row at all.** It prefers an ECG read from HealthKit — Apple's
+classification and date, read on open, no table — and falls back to `AnalyzeRhythmUseCase`, which
+derives a beat-interval check from a bounded 30-minute strip of `biometric_samples` at the end of the
+newest `sleeps` window, read through the narrow `getRRRuns` (`docs/ALGORITHMS.md` §12). Neither is a
+stored metric, so the export and the sync carry neither.
+
+**Route points are stored raw and their length is fitted on read.** `workout_route_points` keeps every
+fix the capture gate admitted; `ActivityRoute` and the Live Activity both measure the path through
+`RouteDistance.pathMeters`, which simplifies at 5 m before summing, so a standing phone's jitter is not
+counted as distance (`docs/GOTCHAS.md`, *"A route's distance is a sum of GPS noise"*). Nothing writes a
+distance column.
 
 **An imported row is never re-scored by a local writer.** Sleep checks `hasWhoopSleepNeed`, strain
 checks `isDeviceScored`, recovery checks `isLocallyComputed` — and each of those is a different fact
@@ -117,7 +137,8 @@ five-minute strain tick would score the day anyway.
 
 - **Nights.** `RefreshNightsUseCase` classifies up to three of a drain's newest days, using the sleep
   page's own `SleepReclassification` rule; it publishes only a night that `drawsSame`-differs from the
-  stored one.
+  stored one. **A day beyond that cap is filled by the sleep page**, which classifies any day it opens
+  that has no stored row — the bound is on foreground cost, not on which nights can ever exist.
 - **Recovery.** `RefreshRecoveryUseCase.isOwed(edge:storedEdge:algorithm:)` — the row must name the
   current formula and its watermark must be at least the night's edge. A refusal writes no row, so the
   *refusal* is remembered in-process, per edge.
@@ -142,6 +163,15 @@ newer re-scores; anything older or equal does not.
   no per-row delete, no delete on a batch, no delete in the sync engine — and §22 sweeps for that.
 - **Two local-only columns never travel**: their sync rows pass `nil`, and a restore writes `NULL`. A
   synced row that arrives without them must not clear a stored value.
+- **When the database is unreachable, the phone is the app.** A save is local-only, so an outage
+  cannot fail or delay a write and leaves nothing queued; the span since `lastDailySyncDay` is what a
+  later run sends. A read answers locally and asks the cloud only on a miss under `.cloud`;
+  `.unreachable` answers `nil` plus a `SyncStatus` mark, while `.rejected` and `.malformed` propagate
+  as the bugs they are. **The mark has no reader on screen yet** — it is written by the decorators and
+  read only by the suite — so an unfetched day currently draws as the ordinary dash. A failed upload
+  leaves the marker unset and is retried on a later foreground, throttled to one attempt per 15
+  minutes; the launch-time restore logs rather than reports. The pane-level account is
+  `docs/PAGES.md` § "`STORAGE` is a schedule rather than a conversation".
 
 ## 7. Concurrency: why a page no longer waits
 
